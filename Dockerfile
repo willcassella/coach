@@ -1,4 +1,4 @@
-FROM python:3.13-alpine
+FROM docker.io/library/python:3.13-alpine
 
 # tzdata so "today" matches your local calendar day (set TZ in compose.yaml)
 RUN apk add --no-cache tzdata \
@@ -13,7 +13,8 @@ RUN pip install --no-cache-dir . && rm -rf /root/.cache
 ENV PYTHONUNBUFFERED=1 \
     GARMIN_DB_PATH=/data/garmin.db \
     GARMIN_API_KEY_FILE=/run/secrets/garmin_api_key \
-    ATHLETE_PROFILE_PATH=/config/athlete_profile.md
+    ATHLETE_PROFILE_PATH=/config/athlete_profile.md \
+    GARMIN_CALENDARS_FILE=/run/secrets/calendars
 
 USER coach
 VOLUME ["/data"]

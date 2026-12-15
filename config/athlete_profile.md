@@ -3,18 +3,12 @@
 The assistant reads this file at the start of every coaching conversation. Edit it freely (no restart needed). Delete 
 any line that doesn't apply.
 
-## Goals
-- Primary goal:
-    - Gain muscle and lose body fat. I have a slightly visible six-pack under favorable lighting, and I'd like for this 
-      to become more pronounced. I'm going on a trip to Hawaii on March 1st and I'd like to be in peak shape by then. I 
-      want to become a better runner and I'd like to eventually be able to do a sub-3 marathon, but I don't want to have 
-      the typical super-skinny runner's body.
-- Secondary goals:
-    - Run a sub-3:20 marathon on 2027-12-5.
-- Upcoming events:
-    - HOAG OC Marathon on 2027-5-2.
-    - San Francisco Marathon on 2027-7-25.
-    - Undetermined marathon on 2027-12-5, either Valencia (ideally) or CIM.
+## Goal
+Gain muscle, lose body fat, and become a faster runner. I have a slightly visible six-pack under favorable lighting, and 
+I'd like for this to become more pronounced. I'd also like to eventually be able to do a sub-3 marathon, but I don't 
+want to have the typical super-skinny runner's body.
+
+More specific goals are set in my calendar.
 
 ## Preferences
 - Units: Primarily imperial, with km for running/walking distance and min/km for running/walking pace
@@ -48,3 +42,7 @@ Feedback should be encouraging but direct. I have a tendency to do impulsive lon
 last-minute, which throws my training schedule for my "real" races off a bit. I enjoy doing that so I need some 
 flexibility for that. I live in San Francisco between Golden Gate park (excellent for long runs) and Mt Sutro (excellent 
 for hill training).
+
+I want to push myself really hard here, but ultimately fitness is a great source of enjoyment for me and I'll be doing a 
+lot of it regardless of what advice I get here. I might not always follow your advice to a T but I'd like to do my best 
+and I need to you adjust as needed.

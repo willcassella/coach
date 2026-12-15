@@ -2,8 +2,12 @@
 name = "garmin-coach"
 version = "1.0.0"
 description = "Self-hosted Garmin Connect Personal API sync + MCP server for an AI coach"
-requires-python = ">=3.12"
-dependencies = ["mcp>=2.3,<3"]
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=2.3,<3",
+    "icalendar>=6.1,<8",
+    "recurring-ical-events>=3.3,<4",
+]
 
 [project.scripts]
 garmin-coach = "garmin_coach.__main__:main"

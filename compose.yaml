@@ -11,6 +11,7 @@ services:
       GARMIN_RESYNC_DAYS: "7"          # recent days re-fetched each run (Garmin revises them)
     secrets:
       - garmin_api_key
+      - calendars
     volumes:
       - garmin-data:/data
       - ./config:/config:ro
@@ -26,6 +27,8 @@ services:
 secrets:
   garmin_api_key:
     file: ./secrets/garmin_api_key
+  calendars:
+    file: ./secrets/calendars        # secret iCal addresses (see README: Calendars)
 
 volumes:
   garmin-data:

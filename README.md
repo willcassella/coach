@@ -6,6 +6,7 @@ A self-hosted bridge between your Garmin data and an AI coach.
 Garmin Connect ──(official Personal API, your key)──▶ sync service ──▶ SQLite (Docker volume, on your Mac)
                                                                           │ read-only
                                           Claude Desktop / local model ◀──┘ MCP server (stdio, docker exec)
+Google Calendar ──(secret iCal addresses you choose, read-only)──────────────────▲
 ```
 
 - **Your key.** Data comes from Garmin's official Personal API using a key you create. No unofficial logins, and no third-party services.
@@ -48,6 +49,9 @@ pbpaste > secrets/garmin_api_key && chmod 600 secrets/garmin_api_key
 ### 3. Fill in your athlete profile
 Edit `config/athlete_profile.md` with your goals, preferences and injuries. The coach reads it at the start of every conversation. Changes take effect immediately, with no restart.
 
+### 3b. Connect your calendars (optional)
+See [Calendars](#calendars). Skip for now if you like, but `secrets/calendars` must exist. It can be all comments.
+
 ### 4. Build and start
 ```bash
 docker compose up -d --build
@@ -76,12 +80,52 @@ To try it, start a chat with *"Use garmin-coach: look at my last 4 weeks and pla
 
 For best results, create a Claude **Project** for coaching so your conversations stay in one place.
 
+## Calendars
+
+The coach can read Google calendars and plan training and meals around them. Access is read-only, through each calendar's **secret iCal address**. There's no Google Cloud project and no OAuth app, and only the calendars you list are visible.
+
+| Role | Use it for | What the coach does with it |
+|---|---|---|
+| `schedule` | your main calendar: travel, dinners, work trips | fits workouts and meals around them (hotel-gym sessions, harder training earlier on dinner days, etc.) |
+| `goals` | a dedicated "Training goals" calendar | treats events as races and goals; replaces the Goals section of `athlete_profile.md` |
+
+**Set up:**
+1. In Google Calendar on the web, go to **Settings → (pick the calendar) → Integrate calendar**, and copy **Secret address in iCal format**.
+2. Add one line per calendar to `secrets/calendars`, in the form `label | role | url`:
+   ```
+   Personal | schedule | https://calendar.google.com/calendar/ical/.../private-.../basic.ics
+   Training goals | goals | https://calendar.google.com/calendar/ical/.../private-.../basic.ics
+   ```
+3. Restart the container: `docker compose up -d` (or `--build` after a code update).
+
+The secret address works like a read-only password for that calendar. Keep it in `secrets/`, which is git-ignored. If it ever leaks, click **Reset** next to it in Google Calendar. Work (Google Workspace) calendars may have the secret address disabled by your admin.
+
+**Writing goal and race events:** put the event on the race or target date and use the title as its name. Add `Key: value` lines to the description and the coach reads them as structured details. Any other text is passed along as notes:
+
+```
+Title:        SF Half Marathon            (all-day, on race day)
+Description:  Priority: A
+              Goal: sub 1:45
+              Distance: half marathon
+              First race since knee rehab.
+
+Title:        Reach 175 lb                (all-day, on the target date)
+Description:  Goal: 175 lb
+              Type: weight
+```
+
+Useful keys: `Priority` (A = peak and taper for it, B/C = train through it), `Goal`, `Distance`, `Type`. After a race, add `Result: 1:43:52` so the coach can see how it went. Once your goals live in the calendar, delete the Goals section from `athlete_profile.md` and keep that file for preferences, nutrition and health notes.
+
+Feeds are fetched when the coach asks and cached for 10 minutes. Recurring events are expanded and cancelled ones are skipped. Event text is shown to the model as data. The server tells the model that invitations written by other people are information, not instructions.
+
 ## Tools the model gets
 
 | Tool | Purpose |
 |---|---|
-| `get_athlete_profile` | your profile file, Garmin settings and HR zones |
-| `get_overview` | last 7 days at a glance, plus weight trend, recovery and sync status |
+| `get_athlete_profile` | goals and races (goals calendar), your profile file, Garmin settings and HR zones |
+| `get_overview` | last 7 days at a glance, plus weight trend, recovery, sync status and the next 7 days of your schedule |
+| `get_upcoming_schedule` | schedule-calendar events for the next 1–60 days, with travel/meal/race hints |
+| `get_goals_and_races` | upcoming and recent races and goals, with parsed details |
 | `get_daily_metrics` | per-day table (up to 120 days) |
 | `get_activities` | workouts, filterable by type, with pace for runs |
 | `get_weekly_training` | weekly volume, load and type breakdown, plus weekly recovery averages |
@@ -91,7 +135,7 @@ For best results, create a Claude **Project** for coaching so your conversations
 | `query_database` | one read-only `SELECT` for anything else |
 | `sync_now` | pull the last 1–14 days immediately |
 
-Every tool except `sync_now` opens the database read-only (SQLite `mode=ro` + `query_only`).
+Every tool except `sync_now` opens the database read-only; calendar tools only read the feeds (SQLite `mode=ro` + `query_only`).
 
 ## Using a local model instead of Claude
 
@@ -119,4 +163,7 @@ The server is standard MCP over stdio, so any MCP-capable client can launch it w
 
 ## Tests
 
-`python -m tests.test_end_to_end` runs the full sync and every tool against a fake Garmin API, with no network or real data. You need Python 3.12+ and `pip install "mcp>=2.3,<3"`.
+- `python -m tests.test_end_to_end` runs the full sync and every tool against a fake Garmin API, with no network or real data.
+- `python -m tests.test_calendars` checks calendar parsing with synthetic feeds: recurring events, multi-day trips, time zones, cancelled events and goal details.
+
+Install the dependencies with `pip install .` (Python 3.10+).

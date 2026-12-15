@@ -21,6 +21,7 @@ class Settings:
     api_key_file: Path = Path(os.environ.get("GARMIN_API_KEY_FILE", "/run/secrets/garmin_api_key"))
     base_url: str = os.environ.get("GARMIN_BASE_URL", "https://personal.connectapi.garmin.com").rstrip("/")
     profile_path: Path = Path(os.environ.get("ATHLETE_PROFILE_PATH", "/config/athlete_profile.md"))
+    calendars_file: Path = Path(os.environ.get("GARMIN_CALENDARS_FILE", "/run/secrets/calendars"))
     backfill_days: int = _int("GARMIN_BACKFILL_DAYS", 365)
     resync_days: int = _int("GARMIN_RESYNC_DAYS", 7)
     sync_interval_hours: float = _float("GARMIN_SYNC_INTERVAL_HOURS", 6)
