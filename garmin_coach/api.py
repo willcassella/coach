@@ -1,0 +1,152 @@
+"""Minimal client for the official Garmin Connect Personal API (standard library only).
+
+Auth flow (per Garmin's docs): POST the Personal API key to the token endpoint with
+`Authorization: ApiKey <key>`, then call data endpoints with `Authorization: Bearer <token>`.
+Tokens last ~24h and there is no refresh token, so we just request a new one.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
+USER_AGENT = "garmin-coach/1.0 (personal use)"
+
+
+class GarminApiError(RuntimeError):
+    def __init__(self, status: int, path: str, body: str = ""):
+        super().__init__(f"Garmin API {status} for {path}: {body[:300]}")
+        self.status = status
+        self.path = path
+
+
+class GarminPersonalApi:
+    def __init__(self, api_key: str, base_url: str, request_delay: float = 0.7, timeout: float = 60):
+        self._api_key = api_key
+        self._base = base_url.rstrip("/")
+        self._delay = request_delay
+        self._timeout = timeout
+        self._token: str | None = None
+        self._token_time = 0.0
+        self._last_call = 0.0
+
+    # ---------------------------------------------------------------- auth
+    def _fetch_token(self) -> str:
+        req = urllib.request.Request(
+            self._base + TOKEN_PATH,
+            method="POST",
+            data=b"",
+            headers={"Authorization": f"ApiKey {self._api_key}", "Accept": "*/*", "User-Agent": USER_AGENT},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                body = resp.read().decode("utf-8", "replace").strip()
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")
+            if e.code in (401, 403):
+                raise GarminApiError(e.code, TOKEN_PATH, "API key rejected - it may be expired or revoked. "
+                                     "Create a new key in Garmin Connect settings.") from None
+            raise GarminApiError(e.code, TOKEN_PATH, detail) from None
+        return _parse_token(body)
+
+    def _token_value(self) -> str:
+        # Refresh well before the 24h lifetime.
+        if self._token is None or time.time() - self._token_time > 20 * 3600:
+            self._token = self._fetch_token()
+            self._token_time = time.time()
+            log.info("Obtained new Garmin access token")
+        return self._token
+
+    # ---------------------------------------------------------------- calls
+    def _throttle(self) -> None:
+        wait = self._delay - (time.monotonic() - self._last_call)
+        if wait > 0:
+            time.sleep(wait)
+        self._last_call = time.monotonic()
+
+    def request(self, path: str, params: dict[str, Any] | None = None, raw: bool = False) -> Any:
+        """GET a data endpoint. Returns decoded JSON (or bytes if raw); None means 'no data'."""
+        url = self._base + path
+        if params:
+            clean = {k: v for k, v in params.items() if v is not None}
+            url += "?" + urllib.parse.urlencode(clean, doseq=True)
+
+        retried_auth = False
+        for attempt in range(6):
+            self._throttle()
+            req = urllib.request.Request(url, headers={
+                "Authorization": f"Bearer {self._token_value()}",
+                "Accept": "*/*",  # Garmin may answer 406 to application/json
+                "User-Agent": USER_AGENT,
+            })
+            try:
+                with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                    body = resp.read()
+                    if resp.status == 204 or not body:
+                        return None
+                    if raw:
+                        return body
+                    text = body.decode("utf-8", "replace").strip()
+                    if not text or text == "null":
+                        return None
+                    return json.loads(text)
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")
+                if e.code == 401 and not retried_auth:
+                    retried_auth = True
+                    self._token = None
+                    continue
+                if e.code == 404:
+                    return None
+                if e.code == 429 or e.code >= 500:
+                    wait = _retry_after(e, detail, default=min(60, 5 * 2 ** attempt))
+                    log.warning("Garmin %s on %s - waiting %ss", e.code, path, wait)
+                    time.sleep(wait)
+                    continue
+                raise GarminApiError(e.code, path, detail) from None
+            except urllib.error.URLError as e:
+                wait = min(60, 5 * 2 ** attempt)
+                log.warning("Network error on %s (%s) - retrying in %ss", path, e.reason, wait)
+                time.sleep(wait)
+        raise GarminApiError(0, path, "gave up after repeated retries")
+
+    def check(self) -> None:
+        """Verify the key works by obtaining a token."""
+        self._token = None
+        self._token_value()
+
+
+def _parse_token(body: str) -> str:
+    """The token endpoint has been seen returning a JWT as plain text or inside JSON."""
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return body.strip().strip('"')
+    if isinstance(data, str):
+        return data.strip()
+    if isinstance(data, dict):
+        for k in ("access_token", "accessToken", "token", "personalApiToken"):
+            if isinstance(data.get(k), str):
+                return data[k]
+    raise GarminApiError(0, TOKEN_PATH, f"Unrecognised token response shape: {list(data)[:10] if isinstance(data, dict) else type(data)}")
+
+
+def _retry_after(err: urllib.error.HTTPError, body: str, default: float) -> float:
+    header = err.headers.get("Retry-After") if err.headers else None
+    if header and header.isdigit():
+        return float(header)
+    try:
+        val = json.loads(body).get("retryInSeconds")
+        if val:
+            return float(val)
+    except Exception:
+        pass
+    return default

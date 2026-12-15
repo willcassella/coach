@@ -1,0 +1,6 @@
+secrets/*
+!secrets/.gitkeep
+*.db
+*.db-*
+__pycache__/
+.venv/

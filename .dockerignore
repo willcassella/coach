@@ -1,0 +1,8 @@
+secrets
+config
+tests
+*.db
+*.db-*
+__pycache__
+.git
+.venv
