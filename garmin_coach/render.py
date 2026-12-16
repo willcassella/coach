@@ -104,7 +104,7 @@ class Format:
         return to_markdown(doc) if self.markdown else to_html(doc)
 
     def notes_heading(self) -> str:
-        return f"## {NOTES_HEADING}\n\n" if self.markdown else f"<h2>{NOTES_HEADING}</h2><p>&nbsp;</p>"
+        return f"## {NOTES_HEADING}\n\n" if self.markdown else f"<h2>{NOTES_HEADING}</h2>"
 
     def find_user_section(self, content: str) -> int | None:
         m = (_MD_NOTES if self.markdown else _HTML_NOTES).search(content or "")
@@ -112,7 +112,8 @@ class Format:
 
 
 def user_section_from_template(fmt: Format, template_content: str | None) -> str:
-    """The template's content from its Notes heading on (or a bare heading if it has none)."""
+    """Everything from the template's Notes heading on, verbatim. Without a template (or if the
+    template has no Notes heading) a bare heading is used, so later syncs know where to stop."""
     if template_content:
         idx = fmt.find_user_section(template_content)
         if idx is not None:

@@ -9,7 +9,7 @@ fitness data (#fitSteps, #fitDistanceKm, #fitAvgHr), "garmin" for Garmin IDs, Ga
 scores and sync bookkeeping (#garminActivityId, #garminSleepScore, #garminTrainingLoad). Only the
 built-ins we use on purpose (startDate/startTime/endDate/endTime, calendar:title, ~template) are
 unprefixed. Colours and icons come from the
-templates (see resolve_template).
+templates in FITNESS_TEMPLATES_NOTE_ID (see Templates).
 Notes are matched by #fitDay / #garminActivityId, so re-running never duplicates. A
 #garminSyncHash label lets unchanged notes be skipped without rewriting (no revision noise).
 Everything from the "Notes" heading down is the user's and is never modified.
@@ -66,6 +66,7 @@ GARMIN_SPECIFIC = {
 }
 TEMPLATE_MATCH_LABEL = "fitTemplateFor"
 DEFAULT_TEMPLATE_KEY = "default"
+DAY_TEMPLATE_KEY = "day"
 # Bump when note rendering or labels change, so existing notes are refreshed on the next run.
 RENDER_VERSION = "3"
 
@@ -396,20 +397,16 @@ def template_keys(note: dict) -> list[str]:
     return keys
 
 
-class ActivityTemplates:
-    """Maps Garmin activity types to template notes.
-
-    Templates live under FITNESS_ACTIVITY_TEMPLATES_NOTE_ID and carry one or more
-    #fitTemplateFor=<Garmin activity type> labels (e.g. running, trail_running, strength_training,
-    or 'default'). Resolution: exact type -> Garmin parent type(s) -> 'default' ->
-    FITNESS_ACTIVITY_TEMPLATE_ID -> no template.
+class Templates:
+    """Template notes under FITNESS_TEMPLATES_NOTE_ID, matched by #fitTemplateFor labels:
+    'day' for day notes; Garmin activity types (running, trail_running, strength_training, ...)
+    and 'default' for activities. Activity resolution: exact type -> Garmin parent type(s) ->
+    'default' -> no template. Day notes: 'day' -> no template.
     """
 
-    def __init__(self, tri: Trilium, folder_id: str | None, fallback: Template, load: callable,
-                 garmin: GarminPersonalApi | None):
+    def __init__(self, tri: Trilium, folder_id: str | None, load: callable, garmin: GarminPersonalApi | None):
         self.by_type: dict[str, Template] = {}
         self.conflicts: list[str] = []
-        self.fallback = fallback
         self._parents: dict[str, str] | None = None
         self._garmin = garmin
         if folder_id:
@@ -447,16 +444,18 @@ class ActivityTemplates:
             key = norm_type(parents.get(key, ""))
         return out
 
+    @property
+    def day(self) -> Template:
+        return self.by_type.get(DAY_TEMPLATE_KEY, NO_TEMPLATE)
+
     def resolve(self, activity: dict) -> tuple[Template, str]:
-        """(template, how it matched)"""
+        """(template, how it matched) for an activity."""
         for key in self.chain(activity):
-            if key in self.by_type:
+            if key in self.by_type and key != DAY_TEMPLATE_KEY:
                 return self.by_type[key], key
         if DEFAULT_TEMPLATE_KEY in self.by_type:
             return self.by_type[DEFAULT_TEMPLATE_KEY], DEFAULT_TEMPLATE_KEY
-        if self.fallback.note_id:
-            return self.fallback, "FITNESS_ACTIVITY_TEMPLATE_ID"
-        return self.fallback, "none"
+        return NO_TEMPLATE, "none"
 
 
 class Publisher:
@@ -465,11 +464,9 @@ class Publisher:
         self.imperial = settings.display_units != "metric"
         self.res = Result()
         self._templates: dict[str, Template] = {}
-        self.day_tpl = self.load_template(settings.day_template_id)
-        self.act_templates = ActivityTemplates(
-            tri, settings.activity_templates_id, self.load_template(settings.activity_template_id),
-            self.load_template, garmin)
-        self.res.warnings += self.act_templates.conflicts
+        self.templates = Templates(tri, settings.templates_id, self.load_template, garmin)
+        self.day_tpl = self.templates.day
+        self.res.warnings += self.templates.conflicts
         self.years: dict[str, str] = {}
         self.months: dict[str, str] = {}
         self.day_notes: dict[str, dict] = {}
@@ -614,7 +611,7 @@ class Publisher:
 
     def publish_activity(self, a: dict, existing: dict | None) -> None:
         aid = str(a["activityId"])
-        tpl, _ = self.act_templates.resolve(a)
+        tpl, _ = self.templates.resolve(a)
         summary_hash = _hash(a, fitparse.PARSER_VERSION, RENDER_VERSION, tpl.note_id)
         # Cheap check first: unchanged Garmin summary + same template -> skip without downloading anything.
         if existing and note_labels(existing).get(tname("summaryHash"), {}).get("value") == summary_hash:
@@ -696,10 +693,10 @@ class Publisher:
 
 # ============================================================================ entry points
 def make_publisher(settings: Settings) -> Publisher:
-    if not settings.fitness_root_id:
-        raise RuntimeError("FITNESS_ROOT_NOTE_ID is not set (see .env).")
+    if not settings.activities_id:
+        raise RuntimeError("FITNESS_ACTIVITIES_NOTE_ID is not set (see .env).")
     tri = Trilium(settings.trilium_url, settings.trilium_token(settings.trilium_sync_token_file),
-                  settings.fitness_root_id)
+                  settings.activities_id)
     garmin = GarminPersonalApi(settings.api_key(), settings.base_url, settings.request_delay)
     return Publisher(garmin, tri, settings)
 
@@ -727,10 +724,10 @@ def check(settings: Settings, recent_days: int = 30) -> dict:
     """Verify credentials and configured notes, and show which template each recent activity type
     resolves to. Never writes."""
     tri = Trilium(settings.trilium_url, settings.trilium_token(settings.trilium_sync_token_file),
-                  settings.fitness_root_id or "-", read_only=True)
+                  settings.activities_id or "-", read_only=True)
     out: dict[str, Any] = {"trilium_version": tri.app_info().get("appVersion")}
-    root = tri.note(settings.fitness_root_id)
-    out["root"] = {"id": root["noteId"], "title": root["title"], "type": root["type"],
+    root = tri.note(settings.activities_id)
+    out["activities"] = {"id": root["noteId"], "title": root["title"], "type": root["type"],
                    "relations": {a["name"]: a["value"] for a in root.get("attributes", [])
                                  if a.get("type") == "relation" and a.get("noteId") == root["noteId"]}}
 
@@ -757,8 +754,6 @@ def check(settings: Settings, recent_days: int = 30) -> dict:
         return {"id": nid, "title": t["title"], "type": t["type"],
                 "has_notes_heading": fmt.find_user_section(tri.content(nid)) is not None}
 
-    out["day_template"] = describe(settings.day_template_id, "not set - new notes get a plain 'Notes' heading")
-    out["fallback_activity_template"] = describe(settings.activity_template_id, "not set")
     garmin = GarminPersonalApi(settings.api_key(), settings.base_url, settings.request_delay)
     try:
         garmin.check()
@@ -769,19 +764,20 @@ def check(settings: Settings, recent_days: int = 30) -> dict:
 
     stub = Publisher.__new__(Publisher)  # reuse template loading without a writable client
     stub.tri, stub._templates = tri, {}
-    templates = ActivityTemplates(tri, settings.activity_templates_id,
-                                  stub.load_template(settings.activity_template_id), stub.load_template, garmin)
-    if not settings.activity_templates_id:
-        out["activity_templates"] = "FITNESS_ACTIVITY_TEMPLATES_NOTE_ID not set"
+    templates = Templates(tri, settings.templates_id, stub.load_template, garmin)
+    out["day_template"] = (describe(templates.day.note_id, "") if templates.day.note_id
+                           else "none - add #fitTemplateFor=day to a template to use one")
+    if not settings.templates_id:
+        out["templates"] = "FITNESS_TEMPLATES_NOTE_ID not set - notes are created without templates"
     else:
-        folder = tri.note(settings.activity_templates_id)
+        folder = tri.note(settings.templates_id)
         listing = []
         for cid in folder.get("childNoteIds", []):
             c = tri.note(cid)
             listing.append({"id": cid, "title": c["title"],
                             "fitTemplateFor (raw)": label_values(c, TEMPLATE_MATCH_LABEL),
                             "matches": template_keys(c)})
-        out["activity_templates"] = {
+        out["templates"] = {
             "folder": {"id": folder["noteId"], "title": folder["title"]},
             "children": listing,
             "type_map": {k: f"{t.title} [{t.note_id}]" for k, t in sorted(templates.by_type.items())},

@@ -113,25 +113,29 @@ Fitness
   - Activity notes are timed events. Day notes are all-day events titled with the day's numbers ("Sleep 82 · RHR 52 · HRV 45 · 8.4k steps"). In the tree, day notes stay "16 - Wednesday".
   - The Calendar collection searches nested notes, so everything shows up under the year/month/day folders.
 - **Templates set colors and icons.** Trilium passes every attribute of a template note on to the notes that use it, so `#color`, `#iconClass` and promoted-attribute definitions all come from your templates, not from this code.
-  - Day notes use `FITNESS_DAY_TEMPLATE_ID`.
-  - Activity notes use the template in `FITNESS_ACTIVITY_TEMPLATES_NOTE_ID` whose `#fitTemplateFor` label matches the Garmin activity type. A template can carry the label several times.
-  - Matching order: exact type (`trail_running`), then Garmin's parent type (`running`), then a template labeled `#fitTemplateFor=default`, then `FITNESS_ACTIVITY_TEMPLATE_ID`, then no template.
+  - All templates live in one folder, `FITNESS_TEMPLATES_NOTE_ID`, and are matched by `#fitTemplateFor` labels:
+    - `day` for day notes
+    - a Garmin activity type (`running`, `trail_running`, `strength_training`, `walking`, `yoga` …) for those activities
+    - `default` for any activity with no other match
+  - A template can carry several labels, or list several types in one label, comma-separated.
+  - Matching for activities: exact type, then Garmin's parent type (so `running` also covers trail and treadmill runs), then `default`, then **no template**. Day notes with no `day` template also get none.
   - Matching ignores case, and spaces count as underscores (`Strength Training` = `strength_training`).
-  - Only notes inside the templates folder count. Activity notes inherit the label from their template, so searching anywhere else would mistake them for templates.
-  - Changing the mapping relinks existing notes on the next sync, and your Notes section is kept.
+  - Only notes inside the folder count. Notes elsewhere inherit the label from their template and are never mistaken for templates.
+  - Changing the mapping relinks existing notes on the next sync, and your Notes section is kept. Each note is kept linked to exactly one template, even if Trilium adds one itself, e.g. from a `~child:template` on your calendar.
+  - A template's Notes section, everything from its "Notes" heading down, is copied into each new note exactly as written, so put any prompts or placeholder text there. If a note has no template, or the template has no Notes heading, the note gets a bare "Notes" heading.
   - Making the templates folder a **Table** collection gives you an editable overview of types, colors and icons.
   - Keep activity templates free of child notes: Trilium copies a template's children into notes that use it.
 - **Your `## Notes` section is never touched.** Everything above the "Notes" heading is regenerated on each sync. Everything from the heading down is yours and is never changed. New notes copy that section from your template, and are linked to it with `~template`. If a note has lost its Notes heading, the sync leaves its content alone, updates only the labels, and logs a warning.
 - **Attachments.** Each note gets the raw Garmin data (`garmin-daily.json` / `garmin-activity.json`). Activity notes also get the original `.FIT` file. That file includes the GPS track; the generated summary doesn't.
 - **Only changed notes are rewritten.** Unchanged notes are skipped using a `#garminSyncHash` label, so Trilium doesn't pile up note revisions. Notes are matched by `#fitnessDay` / `#garminActivityId`, so re-running never creates duplicates.
 - **Partial Garmin failures don't lose data.** If any Garmin request fails during a run, existing day notes are left as they are until the next run, so no metrics are removed.
-- **Scoped writes.** Trilium ETAPI tokens can access everything. The sync client only writes to notes it has confirmed are inside `FITNESS_ROOT_NOTE_ID`, and refuses anything else. Your journal is never written to.
+- **Scoped writes.** Trilium ETAPI tokens can access everything. The sync client only writes to notes it has confirmed are inside `FITNESS_ACTIVITIES_NOTE_ID`, and refuses anything else. Your journal is never written to.
 
 ### Set up
 
 1. Create an ETAPI token in Trilium (Options → ETAPI), named e.g. "garmin-sync". With the token on your clipboard:
    `pbpaste > secrets/trilium_sync_token && chmod 600 secrets/trilium_sync_token`
-2. Edit `.env` (created from `.env.example`): set `TRILIUM_URL`, `FITNESS_ROOT_NOTE_ID` and `FITNESS_DAY_TEMPLATE_ID`. Start with a **test root note** inside your Fitness calendar.
+2. Edit `.env` (created from `.env.example`): set `TRILIUM_URL`, `FITNESS_ACTIVITIES_NOTE_ID` and `FITNESS_TEMPLATES_NOTE_ID`. Start with a **test root note** inside your Fitness calendar.
 3. Build and check. `publish-check` only reads, it never writes:
 
    ```bash
@@ -147,7 +151,7 @@ Fitness
 
 **Backfilling more history:** run `docker compose run --rm garmin-sync garmin-coach publish --start 2026-01-01`. Because notes are matched by date and activity ID, you can safely re-run it over a range that's already been published. A year takes roughly 20–30 minutes, mostly from Garmin rate-limit spacing.
 
-**Moving to the real root:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ROOT_NOTE_ID` in `.env` and run `docker compose up -d garmin-sync` (or `publish --days 7` first).
+**Moving to the real Activities note:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ACTIVITIES_NOTE_ID` in `.env` and run `docker compose up -d garmin-sync` (or `publish --days 7` first).
 
 ## Calendars
 

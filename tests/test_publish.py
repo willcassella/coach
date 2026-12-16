@@ -76,9 +76,8 @@ def settings(tmp: Path, garmin_url: str, tri_url: str, root: str, template: str 
     (tmp / "gkey").write_text(tg.KEY)
     (tmp / "ttoken").write_text(ft.TOKEN + "\n")
     return Settings(db_path=tmp / "unused.db", api_key_file=tmp / "gkey", base_url=garmin_url, request_delay=0,
-                    trilium_url=tri_url, trilium_sync_token_file=tmp / "ttoken", fitness_root_id=root,
-                    day_template_id=template or "", activity_template_id="",
-                    activity_templates_id=activity_templates, display_units="imperial",
+                    trilium_url=tri_url, trilium_sync_token_file=tmp / "ttoken", activities_id=root,
+                    templates_id=activity_templates, display_units="imperial",
                     publish_initial_days=7, publish_resync_days=3)
 
 
@@ -108,9 +107,20 @@ def build_world(template_type="text"):
     store.add("t_def", "Other activity", "act_tpls", "<h2>Notes</h2>",
               attrs=[("label", "template", ""), ("label", "fitTemplateFor", "default"),
                      ("label", "color", "#388E3C")])
+    # The day template lives in the same folder, marked #fitTemplateFor=day.
+    store.notes["tpls"]["childNoteIds"].remove("tpl")
+    store.notes["tpl"]["parentNoteIds"] = ["act_tpls"]
+    store.notes["act_tpls"]["childNoteIds"].append("tpl")
+    store.attr("tpl", "label", "fitTemplateFor", "day")
     # A note OUTSIDE the templates folder that inherits the label must never be treated as a template.
     store.add("stray", "Someone's run", "root", "<h2>Notes</h2>", attrs=[("label", "fitTemplateFor", "walking")])
     return store
+
+
+def P_load(nid):
+    from garmin_coach.publish import Template
+    from garmin_coach.render import Format
+    return Template(nid, Format(), "<h2>Notes</h2>", nid)
 
 
 def L(store, n, name):
@@ -178,6 +188,8 @@ def main():
     assert REL(month) == [] and REL(year) == [], "folders get no template"
     assert REL(run) == ["t_run"] and REL(trail) == ["t_run"], "exact + parent-type match"
     assert REL(walk) == ["t_def"], "unmatched type -> default (and the stray note outside the folder is ignored)"
+    assert walk["content"].endswith("<h2>Notes</h2>"), "template's Notes section copied verbatim (no placeholder)"
+    assert d0["content"].endswith("<h2>Notes</h2><ul><li>How I felt:</li></ul>"), "verbatim from the day template"
     assert REL(strength) == ["t_str"], "'Strength Training' normalises to strength_training"
     assert "<p>Run notes: shoes?</p>" in run["content"] and "<p>Lifts felt:</p>" in strength["content"]
     assert not any(store.label(a, "color") or store.label(a, "iconClass") for a in acts), "no hard-coded colours"
@@ -243,13 +255,26 @@ def main():
     store.notes["act_tpls"]["childNoteIds"].remove("t_run2")
     store.notes["t_run2"]["parentNoteIds"] = ["root"]
 
+    # ------------------------------------------------------------ no 'default' template -> no template
+    from garmin_coach.publish import Templates
+    from garmin_coach.trilium import Trilium as _T
+    store.notes["act_tpls"]["childNoteIds"].remove("t_def")
+    store.notes["t_def"]["parentNoteIds"] = ["root"]
+    t = Templates(_T(turl, ft.TOKEN, "fitness", read_only=True), "act_tpls", lambda nid: P_load(nid), None)
+    tpl_none, how = t.resolve({"activityType": {"typeKey": "kayaking"}})
+    assert tpl_none.note_id is None and how == "none", (tpl_none, how)
+    assert t.resolve({"activityType": {"typeKey": "day"}})[0].note_id is None, "'day' is never an activity match"
+    store.notes["act_tpls"]["childNoteIds"].append("t_def")
+    store.notes["t_def"]["parentNoteIds"] = ["act_tpls"]
+
     # ------------------------------------------------------------ publish-check mapping report
     rep = check(s)
     mapping = rep["recent_activity_types_last_30_days"]
     print("check mapping:", json.dumps(mapping))
     assert mapping["trail_running"]["template"].startswith("Running [t_run] (matched: running)"), mapping
-    tm = rep["activity_templates"]["type_map"]
-    assert "strength_training" in tm and "hiit" in tm and "default" in tm, tm
+    tm = rep["templates"]["type_map"]
+    assert {"day", "strength_training", "hiit", "default"} <= set(tm), tm
+    assert rep["day_template"]["title"] == "Fitness template", rep["day_template"]
     print("check sample:", json.dumps(rep["existing_notes_sample"])[:300])
 
     # ------------------------------------------------------------ resume mode (no --days)
