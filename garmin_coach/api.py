@@ -39,23 +39,37 @@ class GarminPersonalApi:
         self._last_call = 0.0
 
     # ---------------------------------------------------------------- auth
-    def _fetch_token(self) -> str:
-        req = urllib.request.Request(
-            self._base + TOKEN_PATH,
-            method="POST",
-            data=b"",
-            headers={"Authorization": f"ApiKey {self._api_key}", "Accept": "*/*", "User-Agent": USER_AGENT},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                body = resp.read().decode("utf-8", "replace").strip()
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")
-            if e.code in (401, 403):
-                raise GarminApiError(e.code, TOKEN_PATH, "API key rejected - it may be expired or revoked. "
-                                     "Create a new key in Garmin Connect settings.") from None
-            raise GarminApiError(e.code, TOKEN_PATH, detail) from None
-        return _parse_token(body)
+    def _fetch_token(self, attempts: int = 4) -> str:
+        """Exchange the API key for an access token, retrying Garmin-side failures (429/5xx/network)."""
+        last: GarminApiError | None = None
+        for attempt in range(attempts):
+            if attempt:
+                wait = min(60, 5 * 3 ** (attempt - 1))  # 5s, 15s, 45s
+                log.warning("Garmin token request failed (%s) - retrying in %ss", last, wait)
+                time.sleep(wait)
+            req = urllib.request.Request(
+                self._base + TOKEN_PATH,
+                method="POST",
+                data=b"",
+                headers={"Authorization": f"ApiKey {self._api_key}", "Accept": "*/*", "User-Agent": USER_AGENT},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                    body = resp.read().decode("utf-8", "replace").strip()
+                return _parse_token(body)
+            except urllib.error.HTTPError as e:
+                detail = _brief(e.read().decode("utf-8", "replace"))
+                if e.code in (401, 403):
+                    raise GarminApiError(e.code, TOKEN_PATH, "API key rejected - it may be expired or revoked. "
+                                         "Create a new key in Garmin Connect settings.") from None
+                last = GarminApiError(e.code, TOKEN_PATH, detail)
+                if not (e.code == 429 or e.code >= 500):
+                    raise last from None
+            except urllib.error.URLError as e:
+                last = GarminApiError(0, TOKEN_PATH, f"network error: {e.reason}")
+        raise GarminApiError(last.status if last else 0, TOKEN_PATH,
+                             f"still failing after {attempts} attempts ({last}). This is on Garmin's side "
+                             "(e.g. a gateway timeout); try again later.") from None
 
     def _token_value(self) -> str:
         # Refresh well before the 24h lifetime.
@@ -111,7 +125,7 @@ class GarminPersonalApi:
                     log.warning("Garmin %s on %s - waiting %ss", e.code, path, wait)
                     time.sleep(wait)
                     continue
-                raise GarminApiError(e.code, path, detail) from None
+                raise GarminApiError(e.code, path, _brief(detail)) from None
             except urllib.error.URLError as e:
                 wait = min(60, 5 * 2 ** attempt)
                 log.warning("Network error on %s (%s) - retrying in %ss", path, e.reason, wait)
@@ -122,6 +136,15 @@ class GarminPersonalApi:
         """Verify the key works by obtaining a token."""
         self._token = None
         self._token_value()
+
+
+def _brief(body: str) -> str:
+    """Garmin's gateway errors are full HTML pages; keep just the page title, if any."""
+    if "<html" in body[:500].lower() or "<!doctype" in body[:100].lower():
+        import re
+        m = re.search(r"<title>(.*?)</title>", body, re.I | re.S)
+        return f"HTML error page: {m.group(1).strip()[:120]}" if m else "HTML error page"
+    return body[:300]
 
 
 def _parse_token(body: str) -> str:

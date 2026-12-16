@@ -104,8 +104,23 @@ Fitness
             └── Strength        activity note: sets / reps / weight from the FIT file
 ```
 
-- **Labels hold the data.** Day notes carry `#fitnessDay`, `#sleepScore`, `#restingHr`, `#hrvLastNight`, `#weightLb`, `#steps` and so on. Activity notes carry `#garminActivityId`, `#activityType`, `#distanceMi`, `#avgHr`, `#zone2Min`, `#hrDecouplingPct` and so on. You can search them in Trilium, e.g. `#sleepScore < 60`.
-- **Activities appear on the Calendar view.** Activity notes get `#startDate`/`#startTime`/`#endDate`/`#endTime` and an icon. The Calendar collection searches nested notes by default, so they show up under the year/month/day folders. Day and folder notes have no dates, so they don't appear on the calendar.
+- **Labels hold the data, in two namespaces**, so they can never collide with Trilium's built-in attributes:
+  - `#fit…` is general fitness data: `#fitDay`, `#fitSteps`, `#fitRestingHr`, `#fitHrvLastNight` (ms), `#fitSleepHours`, `#fitWeightLb`, `#fitVo2max`, `#fitActivityType`, `#fitDistanceMi`, `#fitAvgHr`, `#fitZone2Min`, `#fitHrDecouplingPct` and so on.
+  - `#garmin…` is Garmin IDs, Garmin-proprietary scores and sync bookkeeping: `#garminActivityId`, `#garminSleepScore`, `#garminBodyBattery…`, `#garminStressAvg`, `#garminHrvStatus`, `#garminFitnessAge`, `#garminTrainingLoad`, `#garminAerobicTe`/`#garminAnaerobicTe`, `#garminSyncHash`.
+  - You can search them, e.g. `#garminSleepScore < 60` or `#fitDistanceMi > 10`.
+  - The only unprefixed labels are the Trilium built-ins used on purpose: `startDate`/`startTime`/`endDate`/`endTime` and `calendar:title`.
+- **Calendar.**
+  - Activity notes are timed events. Day notes are all-day events titled with the day's numbers ("Sleep 82 · RHR 52 · HRV 45 · 8.4k steps"). In the tree, day notes stay "16 - Wednesday".
+  - The Calendar collection searches nested notes, so everything shows up under the year/month/day folders.
+- **Templates set colors and icons.** Trilium passes every attribute of a template note on to the notes that use it, so `#color`, `#iconClass` and promoted-attribute definitions all come from your templates, not from this code.
+  - Day notes use `FITNESS_DAY_TEMPLATE_ID`.
+  - Activity notes use the template in `FITNESS_ACTIVITY_TEMPLATES_NOTE_ID` whose `#fitTemplateFor` label matches the Garmin activity type. A template can carry the label several times.
+  - Matching order: exact type (`trail_running`), then Garmin's parent type (`running`), then a template labeled `#fitTemplateFor=default`, then `FITNESS_ACTIVITY_TEMPLATE_ID`, then no template.
+  - Matching ignores case, and spaces count as underscores (`Strength Training` = `strength_training`).
+  - Only notes inside the templates folder count. Activity notes inherit the label from their template, so searching anywhere else would mistake them for templates.
+  - Changing the mapping relinks existing notes on the next sync, and your Notes section is kept.
+  - Making the templates folder a **Table** collection gives you an editable overview of types, colors and icons.
+  - Keep activity templates free of child notes: Trilium copies a template's children into notes that use it.
 - **Your `## Notes` section is never touched.** Everything above the "Notes" heading is regenerated on each sync. Everything from the heading down is yours and is never changed. New notes copy that section from your template, and are linked to it with `~template`. If a note has lost its Notes heading, the sync leaves its content alone, updates only the labels, and logs a warning.
 - **Attachments.** Each note gets the raw Garmin data (`garmin-daily.json` / `garmin-activity.json`). Activity notes also get the original `.FIT` file. That file includes the GPS track; the generated summary doesn't.
 - **Only changed notes are rewritten.** Unchanged notes are skipped using a `#garminSyncHash` label, so Trilium doesn't pile up note revisions. Notes are matched by `#fitnessDay` / `#garminActivityId`, so re-running never creates duplicates.
@@ -124,7 +139,7 @@ Fitness
    docker compose run --rm garmin-sync garmin-coach publish-check
    ```
 
-   Make sure the root title is the one you expect, and that the template shows `"has_notes_heading": true`.
+   Make sure the root title is the one you expect, and that each template shows `"has_notes_heading": true`. `recent_activity_types_last_30_days` lists every Garmin type you've recorded recently and the template it will use. Anything marked `NO TEMPLATE` needs a `#fitTemplateFor` label somewhere, or a `default` template.
 4. Publish the last week once and review it in Trilium:
    `docker compose run --rm garmin-sync garmin-coach publish --days 7`
 5. Start the service. It syncs every hour, re-checking the last 3 days:

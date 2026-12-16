@@ -33,6 +33,35 @@ class Garmin(tg.FakeGarmin):
             return self._send(200, buf.getvalue(), {"Content-Type": "application/zip"})
         if p == "/sleep-service/sleep/dailySleepSummariesByDate" and FAIL_SLEEP["on"]:
             return self._send(400, {"message": "simulated failure"})
+        if p == "/activity-service/activity/activityTypes/simple" and self.headers.get("Authorization") == f"Bearer {tg.TOKEN}":
+            return self._send(200, [
+                {"typeId": 17, "typeKey": "all", "parentTypeId": None},
+                {"typeId": 1, "typeKey": "running", "parentTypeId": 17},
+                {"typeId": 6, "typeKey": "trail_running", "parentTypeId": 1},
+                {"typeId": 9, "typeKey": "walking", "parentTypeId": 17},
+                {"typeId": 29, "typeKey": "fitness_equipment", "parentTypeId": 17},
+                {"typeId": 13, "typeKey": "strength_training", "parentTypeId": 29}])
+        if p == "/activitylist-service/activities/search/activities" and self.headers.get("Authorization") == f"Bearer {tg.TOKEN}":
+            from urllib.parse import parse_qs, urlparse
+            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            acts = []
+            d, end = date.fromisoformat(q["startDate"]), date.fromisoformat(q["endDate"])
+            kinds = {1: ("running", "Morning Run"), 3: ("trail_running", "Trail Run"), 5: ("walking", "Evening Walk")}
+            while d <= end:
+                if d.weekday() in kinds:
+                    key, name = kinds[d.weekday()]
+                    acts.append({"activityId": d.toordinal(), "activityName": name,
+                                 "startTimeLocal": f"{d.isoformat()} 07:00:00",
+                                 "activityType": {"typeId": 0, "typeKey": key}, "distance": 8000.0,
+                                 "duration": 2700.0, "averageHR": 148, "maxHR": 171, "calories": 620,
+                                 "activityTrainingLoad": 95.0})
+                if d.weekday() == 2:
+                    acts.append({"activityId": d.toordinal() * 10, "activityName": "Strength",
+                                 "startTimeLocal": f"{d.isoformat()} 18:00:00",
+                                 "activityType": {"typeId": 13, "typeKey": "strength_training"}, "duration": 3000.0})
+                d += timedelta(days=1)
+            start = int(q.get("start", 0))
+            return self._send(200, acts[start:start + int(q.get("limit", 100))])
         if p == "/usersummary-service/usersummary/daily":
             d = self.path.split("calendarDate=")[1][:10]
             if d in OVERRIDE_STEPS:
@@ -41,13 +70,15 @@ class Garmin(tg.FakeGarmin):
         return super().do_GET()
 
 
-def settings(tmp: Path, garmin_url: str, tri_url: str, root: str, template: str | None):
+def settings(tmp: Path, garmin_url: str, tri_url: str, root: str, template: str | None,
+             activity_templates: str = "act_tpls"):
     from garmin_coach.config import Settings
     (tmp / "gkey").write_text(tg.KEY)
     (tmp / "ttoken").write_text(ft.TOKEN + "\n")
     return Settings(db_path=tmp / "unused.db", api_key_file=tmp / "gkey", base_url=garmin_url, request_delay=0,
                     trilium_url=tri_url, trilium_sync_token_file=tmp / "ttoken", fitness_root_id=root,
-                    day_template_id=template or "", activity_template_id="", display_units="imperial",
+                    day_template_id=template or "", activity_template_id="",
+                    activity_templates_id=activity_templates, display_units="imperial",
                     publish_initial_days=7, publish_resync_days=3)
 
 
@@ -56,6 +87,9 @@ def build_world(template_type="text"):
     store.add("journal", "Journal", "root", attrs=[("label", "calendarRoot", "")])
     store.add("jday", "15 - Tuesday", "journal", "<p>private journal</p>", attrs=[("label", "dateNote", "2026-12-15")])
     store.add("fitness", "Fitness", "root", attrs=[("label", "viewType", "calendar")])
+    # The calendar has an inheritable ~child:template (as for creating events by clicking): Trilium
+    # would attach it to every note the sync creates. The sync must replace it with its own choice.
+    store.attr("fitness", "relation", "child:template", "t_run")["isInheritable"] = True
     store.add("tpls", "Templates", "root")
     if template_type == "text":
         store.add("tpl", "Fitness template", "tpls",
@@ -64,11 +98,28 @@ def build_world(template_type="text"):
     else:
         store.add("tpl", "Fitness template", "tpls", "## Summary\n\nplaceholder\n\n## Notes\n\n- How I felt:\n",
                   ntype="code", mime="text/x-markdown", attrs=[("label", "template", "")])
+    store.add("act_tpls", "Activity templates", "tpls", attrs=[("label", "viewType", "table")])
+    store.add("t_run", "Running", "act_tpls", "<h2>Notes</h2><p>Run notes: shoes?</p>",
+              attrs=[("label", "template", ""), ("label", "fitTemplateFor", "running"),
+                     ("label", "color", "#D32F2F"), ("label", "iconClass", "bx bx-run")])
+    store.add("t_str", "Strength", "act_tpls", "<h2>Notes</h2><p>Lifts felt:</p>",
+              attrs=[("label", "template", ""), ("label", "fitTemplateFor", "Strength Training, hiit"),
+                     ("label", "color", "#F57C00")])
+    store.add("t_def", "Other activity", "act_tpls", "<h2>Notes</h2>",
+              attrs=[("label", "template", ""), ("label", "fitTemplateFor", "default"),
+                     ("label", "color", "#388E3C")])
+    # A note OUTSIDE the templates folder that inherits the label must never be treated as a template.
+    store.add("stray", "Someone's run", "root", "<h2>Notes</h2>", attrs=[("label", "fitTemplateFor", "walking")])
     return store
 
 
 def L(store, n, name):
-    return store.label(n, name)
+    from garmin_coach.publish import tname
+    return store.label(n, tname(name))
+
+
+def REL(n):
+    return [a["value"] for a in n["attributes"] if a["type"] == "relation" and a["name"] == "template"]
 
 
 def main():
@@ -92,34 +143,50 @@ def main():
     print("run1:", len(r1["created"]), "created;", r1["warnings"], r1["errors"])
     assert not r1["errors"], r1["errors"]
     today = date.today()
-    days = [n for n in store.notes.values() if L(store, n, "fitnessDay")]
-    acts = [n for n in store.notes.values() if L(store, n, "garminActivityId")]
-    assert len(days) == 7, [L(store, d, "fitnessDay") for d in days]
+    days = [n for n in store.notes.values() if L(store, n, "day")]
+    acts = [n for n in store.notes.values() if L(store, n, "activityId")]
+    assert len(days) == 7, [L(store, d, "day") for d in days]
     # tree shape: root/YYYY/MM - Month/DD - Weekday
-    d0 = next(n for n in days if L(store, n, "fitnessDay") == today.isoformat())
+    d0 = next(n for n in days if L(store, n, "day") == today.isoformat())
     month = store.notes[d0["parentNoteIds"][0]]
     year = store.notes[month["parentNoteIds"][0]]
     assert d0["title"] == f"{today.day:02d} - {today:%A}", d0["title"]
     assert month["title"] == f"{today.month:02d} - {today:%B}" and year["title"] == str(today.year)
     assert year["parentNoteIds"] == ["fitness"]
     assert L(store, d0, "steps") and L(store, d0, "sleepScore") and L(store, d0, "hrvLastNight")
-    assert not L(store, d0, "startDate"), "day notes must not appear on the calendar"
+    assert store.label(d0, "startDate") == today.isoformat() and not store.label(d0, "startTime"), "all-day event"
+    assert store.label(d0, "calendar:title") == "fitSummaryTitle" and store.label(d0, "fitSummaryTitle").startswith("Sleep ")
+    assert store.label(d0, "garminSleepScore") and store.label(d0, "fitSteps") and store.label(d0, "fitDay"), "namespaces"
+    assert not store.label(d0, "sleepScore") and not store.label(d0, "steps"), "no unprefixed data labels"
+    assert not store.label(d0, "color"), "colours come from templates, not the script"
     assert any(a["type"] == "relation" and a["name"] == "template" and a["value"] == "tpl" for a in d0["attributes"])
     assert "<h2>Notes</h2><ul><li>How I felt:</li></ul>" in d0["content"] and "Sleep" in d0["content"]
     # activities
-    run = next(a for a in acts if "run" in L(store, a, "activityType"))
+    run = next(a for a in acts if L(store, a, "activityType") == "running")
     assert run["title"] == "Morning Run"
     assert store.notes[run["parentNoteIds"][0]]["title"].endswith(
-        datetime.fromisoformat(L(store, run, "startDate")).strftime("%A"))
-    assert L(store, run, "startTime") == "07:00" and L(store, run, "endTime") == "07:45"
+        datetime.fromisoformat(store.label(run, "startDate")).strftime("%A"))
+    assert store.label(run, "startTime") == "07:00" and store.label(run, "endTime") == "07:45"
     assert L(store, run, "zone2Min") and L(store, run, "hrDecouplingPct") and L(store, run, "avgPaceMinPerMi")
+    assert store.label(run, "garminActivityId") and store.label(run, "garminTrainingLoad") == "95"
+    assert store.label(run, "fitActivityType") == "running" and store.label(run, "fitDistanceMi") and store.label(run, "fitAvgHr")
+    # template selection
+    trail = next(a for a in acts if L(store, a, "activityType") == "trail_running")
+    walk = next(a for a in acts if L(store, a, "activityType") == "walking")
+    strength = next(a for a in acts if L(store, a, "activityType") == "strength_training")
+    assert REL(d0) == ["tpl"], f"day note must only link the day template, got {REL(d0)}"
+    assert REL(month) == [] and REL(year) == [], "folders get no template"
+    assert REL(run) == ["t_run"] and REL(trail) == ["t_run"], "exact + parent-type match"
+    assert REL(walk) == ["t_def"], "unmatched type -> default (and the stray note outside the folder is ignored)"
+    assert REL(strength) == ["t_str"], "'Strength Training' normalises to strength_training"
+    assert "<p>Run notes: shoes?</p>" in run["content"] and "<p>Lifts felt:</p>" in strength["content"]
+    assert not any(store.label(a, "color") or store.label(a, "iconClass") for a in acts), "no hard-coded colours"
     atts = {a["title"]: a for a in store.attachments.values() if a["ownerId"] == run["noteId"]}
     fit_att = next(a for t, a in atts.items() if t.endswith(".fit"))
-    assert fit_att["content"] == FIT_BYTES[L(store, run, "garminActivityId")], "FIT attachment must be the original bytes"
+    assert fit_att["content"] == FIT_BYTES[L(store, run, "activityId")], "FIT attachment must be the original bytes"
     assert fit_att["mime"] == "application/vnd.ant.fit" and "garmin-activity.json" in atts
     assert "Splits (mi)" in run["content"] and "Heart rate zones" in run["content"]
     assert "45200" not in json.dumps(json.loads(atts["garmin-activity.json"]["content"])["fit_analysis"]), "no GPS"
-    strength = next(a for a in acts if "strength" in L(store, a, "activityType"))
     assert "Bench Press" in strength["content"] and "132 lb" in strength["content"]
     # journal untouched
     assert store.notes["jday"]["content"] == "<p>private journal</p>" and not any("jday" in w or "journal" in w for w in store.writes)
@@ -146,7 +213,7 @@ def main():
     # ------------------------------------------------------------ user removed the Notes heading
     d1 = next(n for n in days if n is not d0)
     d1["content"] = "<p>I rewrote this whole note myself</p>"
-    OVERRIDE_STEPS[L(store, d1, "fitnessDay")] = 999
+    OVERRIDE_STEPS[L(store, d1, "day")] = 999
     r4 = publish_once(s, days=7)
     assert d1["content"] == "<p>I rewrote this whole note myself</p>" and L(store, d1, "steps") == "999"
     assert any("no 'Notes' heading" in w for w in r4["warnings"])
@@ -158,6 +225,32 @@ def main():
     FAIL_SLEEP["on"] = False
     assert L(store, d0, "sleepScore") and L(store, d0, "steps") == "12345", "existing days untouched on failure"
     assert any("Garmin request(s) failed" in w for w in r5["warnings"])
+
+    # ------------------------------------------------------------ mapping change: add a Walking template
+    store.add("t_walk", "Walking", "act_tpls", "<h2>Notes</h2>",
+              attrs=[("label", "template", ""), ("label", "fitTemplateFor", "walking")])
+    walk["content"] += "<p>Nice sunset.</p>"
+    r_map = publish_once(s, days=7)
+    assert REL(walk) == ["t_walk"], REL(walk)
+    assert walk["content"].endswith("<p>Nice sunset.</p>"), "user notes survive a template switch"
+    assert REL(run) == ["t_run"] and not any(u.endswith("Morning Run") for u in r_map["updated"]), "others untouched"
+
+    # ------------------------------------------------------------ conflicting templates are reported
+    store.add("t_run2", "Running 2", "act_tpls", "<h2>Notes</h2>",
+              attrs=[("label", "fitTemplateFor", "running")])
+    r_conf = publish_once(s, days=7)
+    assert any("claimed by both" in w for w in r_conf["warnings"]), r_conf["warnings"]
+    store.notes["act_tpls"]["childNoteIds"].remove("t_run2")
+    store.notes["t_run2"]["parentNoteIds"] = ["root"]
+
+    # ------------------------------------------------------------ publish-check mapping report
+    rep = check(s)
+    mapping = rep["recent_activity_types_last_30_days"]
+    print("check mapping:", json.dumps(mapping))
+    assert mapping["trail_running"]["template"].startswith("Running [t_run] (matched: running)"), mapping
+    tm = rep["activity_templates"]["type_map"]
+    assert "strength_training" in tm and "hiit" in tm and "default" in tm, tm
+    print("check sample:", json.dumps(rep["existing_notes_sample"])[:300])
 
     # ------------------------------------------------------------ resume mode (no --days)
     r6 = publish_once(s)
@@ -186,11 +279,11 @@ def main():
     s2 = settings(tmp, gurl, f"http://127.0.0.1:{tsrv2.server_address[1]}", "fitness", "tpl")
     r = publish_once(s2, days=2)
     assert not r["errors"], r["errors"]
-    md_day = next(n for n in store2.notes.values() if L(store2, n, "fitnessDay"))
+    md_day = next(n for n in store2.notes.values() if L(store2, n, "day"))
     assert md_day["type"] == "code" and md_day["mime"] == "text/x-markdown"
     assert md_day["content"].endswith("## Notes\n\n- How I felt:\n") and "| Sleep score |" in md_day["content"]
     print("\n--- sample markdown day note ---\n" + md_day["content"])
-    md_run = next((n for n in store2.notes.values() if L(store2, n, "garminActivityId")), None)
+    md_run = next((n for n in store2.notes.values() if L(store2, n, "activityId")), None)
     if md_run:
         print("--- sample markdown activity note ---\n" + md_run["content"][:1200])
     tsrv2.shutdown()

@@ -108,6 +108,13 @@ class Trilium:
         results = (res or {}).get("results", [])
         return self._mark(results)
 
+    def search_elsewhere(self, query: str, ancestor: str, limit: int = 1000) -> list[dict]:
+        """Search outside the root (e.g. a templates folder). Results are read-only: they are
+        NOT added to the writable scope."""
+        res = self._call("GET", "/notes", params={
+            "search": query, "ancestorNoteId": ancestor, "limit": limit, "fastSearch": "false"})
+        return (res or {}).get("results", [])
+
     def attachments(self, note_id: str) -> list[dict]:
         return self._call("GET", f"/notes/{note_id}/attachments") or []
 
@@ -166,6 +173,18 @@ class Trilium:
                 "ownerId": note_id, "role": "file", "mime": mime, "title": title, "content": ""})
         self._call("PUT", f"/attachments/{match['attachmentId']}/content", data=content,
                    content_type="application/octet-stream")
+
+
+def label_values(note: dict, name: str) -> list[str]:
+    """All values of an own (possibly multi-valued) label."""
+    return [a.get("value", "") for a in note.get("attributes", [])
+            if a.get("type") == "label" and a.get("name") == name
+            and a.get("noteId", note.get("noteId")) == note.get("noteId")]
+
+
+def own_relations(note: dict, name: str) -> list[dict]:
+    return [a for a in note.get("attributes", []) if a.get("type") == "relation" and a.get("name") == name
+            and a.get("noteId", note.get("noteId")) == note.get("noteId")]
 
 
 def labels(note: dict) -> dict[str, dict]:

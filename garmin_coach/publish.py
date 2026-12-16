@@ -4,7 +4,13 @@ Tree (under the configured root, e.g. your Fitness calendar collection):
     2026 / 12 - December / 15 - Tuesday            day note: daily metrics as labels + summary
                                 └── Morning Run      activity note: labels (incl. #startDate/#startTime
                                                      for the Calendar view), summary, .FIT attached
-Notes are matched by #fitnessDay / #garminActivityId, so re-running never duplicates. A
+Labels are namespaced so they can never collide with Trilium's built-in attributes: "fit" for general
+fitness data (#fitSteps, #fitDistanceKm, #fitAvgHr), "garmin" for Garmin IDs, Garmin-proprietary
+scores and sync bookkeeping (#garminActivityId, #garminSleepScore, #garminTrainingLoad). Only the
+built-ins we use on purpose (startDate/startTime/endDate/endTime, calendar:title, ~template) are
+unprefixed. Colours and icons come from the
+templates (see resolve_template).
+Notes are matched by #fitDay / #garminActivityId, so re-running never duplicates. A
 #garminSyncHash label lets unchanged notes be skipped without rewriting (no revision noise).
 Everything from the "Notes" heading down is the user's and is never modified.
 """
@@ -26,7 +32,7 @@ from .config import Settings
 from .extract import body_fat, first_key, num, weight_kg
 from .render import GENERATED_BY, Doc, Format, fmt_duration, merge, user_section_from_template
 from .sync import _as_list, _chunks, _date_of, _days
-from .trilium import Trilium, TriliumError, labels as note_labels
+from .trilium import Trilium, TriliumError, label_values, labels as note_labels, own_relations
 
 log = logging.getLogger(__name__)
 
@@ -34,24 +40,67 @@ KG_TO_LB = 2.20462
 M_PER_MI = 1609.344
 FIT_MIME = "application/vnd.ant.fit"
 
+# Internal (short) label names; written to Trilium via tname().
 DAY_LABELS = (
-    "fitnessDay", "steps", "floors", "activeKcal", "totalKcal", "restingHr", "minHr", "maxHr",
+    "day", "steps", "floors", "activeKcal", "totalKcal", "restingHr", "minHr", "maxHr",
     "intensityMinutes", "stressAvg", "bodyBatteryHigh", "bodyBatteryLow", "bodyBatteryCharged",
     "bodyBatteryDrained", "spo2Avg", "respirationAvg", "sleepScore", "sleepHours", "deepSleepHours",
     "lightSleepHours", "remSleepHours", "awakeHours", "sleepStart", "sleepEnd", "hrvLastNight",
     "hrvWeeklyAvg", "hrvStatus", "weightKg", "weightLb", "bodyFatPct", "vo2max", "fitnessAge",
-    "hydrationMl", "garminSyncHash",
+    "hydrationMl", "startDate", "summaryTitle", "calendar:title", "syncHash",
 )
 ACTIVITY_LABELS = (
-    "garminActivityId", "activityType", "startDate", "startTime", "endDate", "endTime", "durationMin",
+    "activityId", "activityType", "startDate", "startTime", "endDate", "endTime", "durationMin",
     "movingMin", "distanceKm", "distanceMi", "avgPaceMinPerMi", "avgPaceMinPerKm", "avgSpeedMph",
     "avgHr", "maxHr", "calories", "aerobicTe", "anaerobicTe", "trainingLoad", "elevationGainM",
-    "hrDecouplingPct", "zone1Min", "zone2Min", "zone3Min", "zone4Min", "zone5Min", "iconClass",
-    "garminSyncHash",
+    "hrDecouplingPct", "zone1Min", "zone2Min", "zone3Min", "zone4Min", "zone5Min", "summaryHash", "syncHash",
 )
-ICONS = (("run", "bx bx-run"), ("cycl", "bx bx-cycling"), ("bik", "bx bx-cycling"), ("swim", "bx bx-swim"),
-         ("walk", "bx bx-walk"), ("hik", "bx bx-walk"), ("strength", "bx bx-dumbbell"),
-         ("yoga", "bx bx-body"), ("pilates", "bx bx-body"))
+# Trilium built-ins we set deliberately; everything else gets the "garmin" prefix.
+BUILTIN = {"startDate", "startTime", "endDate", "endTime", "calendar:title"}
+# Garmin IDs, Garmin/Firstbeat proprietary scores and our own sync bookkeeping -> "garmin" prefix.
+GARMIN_SPECIFIC = {
+    "activityId", "syncHash", "summaryHash",
+    "aerobicTe", "anaerobicTe", "trainingLoad",
+    "bodyBatteryHigh", "bodyBatteryLow", "bodyBatteryCharged", "bodyBatteryDrained",
+    "stressAvg", "sleepScore", "hrvStatus", "fitnessAge",
+}
+TEMPLATE_MATCH_LABEL = "fitTemplateFor"
+DEFAULT_TEMPLATE_KEY = "default"
+# Bump when note rendering or labels change, so existing notes are refreshed on the next run.
+RENDER_VERSION = "3"
+
+
+def tname(name: str) -> str:
+    """Internal label name -> Trilium label name (steps -> fitSteps, sleepScore -> garminSleepScore)."""
+    if name in BUILTIN:
+        return name
+    prefix = "garmin" if name in GARMIN_SPECIFIC else "fit"
+    return prefix + name[0].upper() + name[1:]
+
+
+def to_trilium(lbls: dict[str, str]) -> dict[str, str]:
+    return {tname(k): v for k, v in lbls.items()}
+
+
+def norm_type(value: str) -> str:
+    """'Trail Running' / 'trail-running' / 'TRAIL_RUNNING' -> 'trail_running'"""
+    return "_".join(value.strip().lower().replace("-", " ").split())
+
+
+def _k(v: str | None) -> str | None:
+    """8412 -> '8.4k'"""
+    if v is None:
+        return None
+    n = float(v)
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(round(n))
+
+
+def day_summary_title(lbl: dict[str, str]) -> str:
+    parts = [f"Sleep {lbl['sleepScore']}" if lbl.get("sleepScore") else None,
+             f"RHR {lbl['restingHr']}" if lbl.get("restingHr") else None,
+             f"HRV {lbl['hrvLastNight']}" if lbl.get("hrvLastNight") else None,
+             f"{_k(lbl.get('steps'))} steps" if lbl.get("steps") else None]
+    return " · ".join(p for p in parts if p) or "Daily summary"
 
 
 # ============================================================================ helpers
@@ -159,7 +208,7 @@ def day_labels(d: str, raw: dict) -> dict[str, str]:
     kg = weight_kg(raw["weight"]) if raw.get("weight") else None
     vo2 = raw.get("vo2max")
     vals = {
-        "fitnessDay": d,
+        "day": d,
         "steps": num(s, "totalSteps"), "floors": num(s, "floorsAscended"),
         "activeKcal": num(s, "activeKilocalories"), "totalKcal": num(s, "totalKilocalories"),
         "restingHr": num(hr, "restingHeartRate") or num(s, "restingHeartRate"),
@@ -229,7 +278,7 @@ def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
     dist, dur = num(a, "distance"), num(a, "duration")
     moving = num(a, "movingDuration")
     vals: dict[str, Any] = {
-        "garminActivityId": a.get("activityId"), "activityType": atype,
+        "activityId": a.get("activityId"), "activityType": atype,
         "startDate": start_dt.date().isoformat() if start_dt else None,
         "startTime": start_dt.strftime("%H:%M") if start_dt else None,
         "endDate": end_dt.date().isoformat() if end_dt else None,
@@ -240,7 +289,6 @@ def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
         "aerobicTe": num(a, "aerobicTrainingEffect"), "anaerobicTe": num(a, "anaerobicTrainingEffect"),
         "trainingLoad": round(num(a, "activityTrainingLoad")) if num(a, "activityTrainingLoad") else None,
         "elevationGainM": round(num(a, "elevationGain")) if num(a, "elevationGain") else None,
-        "iconClass": next((icon for key, icon in ICONS if key in atype), "bx bx-stopwatch"),
     }
     if dist and dur and dist > 100:
         if any(k in atype for k in ("run", "walk", "hik")):
@@ -321,6 +369,10 @@ class Template:
     note_id: str | None
     fmt: Format
     user_section: str
+    title: str = "(none)"
+
+
+NO_TEMPLATE = Template(None, Format(), Format().notes_heading())
 
 
 @dataclass
@@ -336,62 +388,164 @@ class Result:
                 "warnings": self.warnings, "errors": self.errors}
 
 
+def template_keys(note: dict) -> list[str]:
+    """Normalised types a template claims; one label may list several ('running, trail_running')."""
+    keys = []
+    for raw in label_values(note, TEMPLATE_MATCH_LABEL):
+        keys += [norm_type(part) for part in raw.replace(";", ",").split(",") if norm_type(part)]
+    return keys
+
+
+class ActivityTemplates:
+    """Maps Garmin activity types to template notes.
+
+    Templates live under FITNESS_ACTIVITY_TEMPLATES_NOTE_ID and carry one or more
+    #fitTemplateFor=<Garmin activity type> labels (e.g. running, trail_running, strength_training,
+    or 'default'). Resolution: exact type -> Garmin parent type(s) -> 'default' ->
+    FITNESS_ACTIVITY_TEMPLATE_ID -> no template.
+    """
+
+    def __init__(self, tri: Trilium, folder_id: str | None, fallback: Template, load: callable,
+                 garmin: GarminPersonalApi | None):
+        self.by_type: dict[str, Template] = {}
+        self.conflicts: list[str] = []
+        self.fallback = fallback
+        self._parents: dict[str, str] | None = None
+        self._garmin = garmin
+        if folder_id:
+            for n in tri.search_elsewhere(f"#{TEMPLATE_MATCH_LABEL}", folder_id):
+                for key in template_keys(n):
+                    if key in self.by_type and self.by_type[key].note_id != n["noteId"]:
+                        self.conflicts.append(f"'{key}' is claimed by both '{self.by_type[key].title}' "
+                                              f"and '{n['title']}' - using the first")
+                        continue
+                    self.by_type[key] = load(n["noteId"])
+
+    def _parent_map(self) -> dict[str, str]:
+        """typeKey -> parent typeKey, from Garmin's activity type list (fetched once, lazily)."""
+        if self._parents is None:
+            self._parents = {}
+            if self._garmin:
+                try:
+                    types = _as_list(self._garmin.request("/activity-service/activity/activityTypes/simple"))
+                    by_id = {t.get("typeId"): t.get("typeKey") for t in types}
+                    self._parents = {t["typeKey"]: by_id[t["parentTypeId"]] for t in types
+                                     if t.get("typeKey") and by_id.get(t.get("parentTypeId"))}
+                except GarminApiError as e:
+                    log.warning("Could not load Garmin activity types (parent matching disabled): %s", e)
+        return self._parents
+
+    def chain(self, activity: dict) -> list[str]:
+        """Type keys to try, most specific first."""
+        at = activity.get("activityType") if isinstance(activity.get("activityType"), dict) else {}
+        key = norm_type(str(at.get("typeKey") or first_key(activity, ("typeKey",)) or ""))
+        out, seen = [], set()
+        parents = self._parent_map()
+        while key and key not in seen and len(out) < 5:
+            out.append(key)
+            seen.add(key)
+            key = norm_type(parents.get(key, ""))
+        return out
+
+    def resolve(self, activity: dict) -> tuple[Template, str]:
+        """(template, how it matched)"""
+        for key in self.chain(activity):
+            if key in self.by_type:
+                return self.by_type[key], key
+        if DEFAULT_TEMPLATE_KEY in self.by_type:
+            return self.by_type[DEFAULT_TEMPLATE_KEY], DEFAULT_TEMPLATE_KEY
+        if self.fallback.note_id:
+            return self.fallback, "FITNESS_ACTIVITY_TEMPLATE_ID"
+        return self.fallback, "none"
+
+
 class Publisher:
     def __init__(self, garmin: GarminPersonalApi, tri: Trilium, settings: Settings):
         self.garmin, self.tri, self.s = garmin, tri, settings
         self.imperial = settings.display_units != "metric"
         self.res = Result()
-        self.day_tpl = self._template(settings.day_template_id)
-        self.act_tpl = self._template(settings.activity_template_id or settings.day_template_id)
+        self._templates: dict[str, Template] = {}
+        self.day_tpl = self.load_template(settings.day_template_id)
+        self.act_templates = ActivityTemplates(
+            tri, settings.activity_templates_id, self.load_template(settings.activity_template_id),
+            self.load_template, garmin)
+        self.res.warnings += self.act_templates.conflicts
         self.years: dict[str, str] = {}
         self.months: dict[str, str] = {}
         self.day_notes: dict[str, dict] = {}
 
-    def _template(self, note_id: str | None) -> Template:
+    def load_template(self, note_id: str | None) -> Template:
         if not note_id:
-            return Template(None, Format(), Format().notes_heading())
-        n = self.tri.note(note_id)
-        fmt = Format(n.get("type", "text"), n.get("mime"))
-        return Template(note_id, fmt, user_section_from_template(fmt, self.tri.content(note_id)))
+            return NO_TEMPLATE
+        if note_id not in self._templates:
+            n = self.tri.note(note_id)
+            fmt = Format(n.get("type", "text"), n.get("mime"))
+            self._templates[note_id] = Template(note_id, fmt, user_section_from_template(
+                fmt, self.tri.content(note_id)), n.get("title", note_id))
+        return self._templates[note_id]
 
     # -------------------------------------------------------------- folders
     def _load_folders(self) -> None:
-        for n in self.tri.search("#fitnessYear"):
-            self.years[note_labels(n)["fitnessYear"]["value"]] = n["noteId"]
-        for n in self.tri.search("#fitnessMonth"):
-            self.months[note_labels(n)["fitnessMonth"]["value"]] = n["noteId"]
+        y, m = tname("year"), tname("month")
+        for n in self.tri.search(f"#{y}"):
+            self.years[note_labels(n)[y]["value"]] = n["noteId"]
+        for n in self.tri.search(f"#{m}"):
+            self.months[note_labels(n)[m]["value"]] = n["noteId"]
 
     def _folder(self, key: str, cache: dict, parent: str, title: str, label: str, position: int) -> str:
         if key not in cache:
             note = self.tri.create_note(parent, title, "", "text", position=position)
             self.tri.add_attribute(note["noteId"], "label", label, key)
+            self._fix_template_relation(note["noteId"], self.tri.note(note["noteId"]).get("attributes", []),
+                                        NO_TEMPLATE)
             cache[key] = note["noteId"]
             self.res.created.append(f"folder {title}")
         return cache[key]
 
     def _month_folder(self, d: date) -> str:
-        year = self._folder(str(d.year), self.years, self.tri.root, str(d.year), "fitnessYear", d.year)
+        year = self._folder(str(d.year), self.years, self.tri.root, str(d.year), tname("year"), d.year)
         return self._folder(f"{d:%Y-%m}", self.months, year, f"{d.month:02d} - {calendar.month_name[d.month]}",
-                            "fitnessMonth", d.month * 10)
+                            tname("month"), d.month * 10)
+
+    # -------------------------------------------------------------- template relation
+    def _fix_template_relation(self, nid: str, attributes: list[dict], tpl: "Template") -> bool:
+        """Ensure the note's own ~template relations are exactly [tpl]. Trilium can add others by
+        itself (e.g. a ~child:template on a parent). Returns True if anything changed."""
+        rels = [a for a in attributes if a.get("type") == "relation" and a.get("name") == "template"
+                and a.get("noteId", nid) == nid]
+        want = [tpl.note_id] if tpl.note_id else []
+        if [r.get("value") for r in rels] == want:
+            return False
+        for r in rels:
+            self.tri.delete_attribute(nid, r["attributeId"])
+        if tpl.note_id:
+            self.tri.add_attribute(nid, "relation", "template", tpl.note_id)
+        return True
 
     # -------------------------------------------------------------- generic note upsert
     def _upsert(self, *, kind: str, existing: dict | None, parent: str | None, title: str, position: int,
                 tpl: Template, doc: Doc, lbls: dict[str, str], managed: tuple[str, ...],
                 attachments: list[tuple[str, str, bytes]], always_attach: list[tuple[str, str, bytes]] = ()) -> dict:
+        """lbls/managed use internal names; they're prefixed here."""
         generated = tpl.fmt.render(doc)
-        digest = _hash(generated, lbls, title, [(t, m, hashlib.sha256(b).hexdigest()) for t, m, b in attachments])
-        lbls = {**lbls, "garminSyncHash": digest}
-        if existing and note_labels(existing).get("garminSyncHash", {}).get("value") == digest:
-            self.res.unchanged += 1
+        tl = to_trilium(lbls)
+        digest = _hash(generated, tl, title, tpl.note_id, RENDER_VERSION,
+                       [(t, m, hashlib.sha256(b).hexdigest()) for t, m, b in attachments])
+        tl[tname("syncHash")] = digest
+        if existing and note_labels(existing).get(tname("syncHash"), {}).get("value") == digest:
+            if self._fix_template_relation(existing["noteId"], existing.get("attributes", []), tpl):
+                self.res.updated.append(f"{kind} {title} (template link)")
+            else:
+                self.res.unchanged += 1
             return existing
 
         if existing is None:
             note = self.tri.create_note(parent, title, merge(tpl.fmt, generated, None, tpl.user_section),
                                         tpl.fmt.note_type, tpl.fmt.mime, position)
-            for name, value in lbls.items():
+            for name, value in tl.items():
                 self.tri.add_attribute(note["noteId"], "label", name, value)
-            if tpl.note_id:
-                self.tri.add_attribute(note["noteId"], "relation", "template", tpl.note_id)
+            # Re-read: Trilium may already have attached a template (e.g. from a parent's ~child:template).
+            self._fix_template_relation(note["noteId"], self.tri.note(note["noteId"]).get("attributes", []), tpl)
             for t, m, b in [*attachments, *always_attach]:
                 self.tri.put_attachment(note["noteId"], t, m, b, existing=[])
             self.res.created.append(f"{kind} {title}")
@@ -408,17 +562,16 @@ class Publisher:
         elif new != current:
             self.tri.set_content(nid, new)
         have = note_labels(existing)
-        for name, value in lbls.items():
+        for name, value in tl.items():
             if name not in have:
                 self.tri.add_attribute(nid, "label", name, value)
             elif have[name].get("value") != value:
                 self.tri.set_attribute_value(nid, have[name]["attributeId"], value)
-        for name in managed:
-            if name in have and name not in lbls:
+        for name in {tname(m) for m in managed}:
+            if name in have and name not in tl:
                 self.tri.delete_attribute(nid, have[name]["attributeId"])
-        if tpl.note_id and not any(a.get("type") == "relation" and a.get("name") == "template"
-                                   for a in existing.get("attributes", [])):
-            self.tri.add_attribute(nid, "relation", "template", tpl.note_id)
+        # Point ~template at the right template (it changes if the type->template mapping changes).
+        self._fix_template_relation(nid, existing.get("attributes", []), tpl)
         current_att = self.tri.attachments(nid)
         for t, m, b in attachments:
             self.tri.put_attachment(nid, t, m, b, existing=current_att)
@@ -429,6 +582,9 @@ class Publisher:
     def publish_day(self, d: str, raw: dict) -> str:
         day = date.fromisoformat(d)
         lbls = day_labels(d, raw)
+        # All-day calendar event, titled with the day's key numbers (the tree keeps "16 - Wednesday").
+        lbls.update({"startDate": d, "summaryTitle": day_summary_title(lbls),
+                     "calendar:title": tname("summaryTitle")})
         title = f"{day.day:02d} - {calendar.day_name[day.weekday()]}"
         existing = self.day_notes.get(d)
         parent = None if existing else self._month_folder(day)
@@ -458,9 +614,14 @@ class Publisher:
 
     def publish_activity(self, a: dict, existing: dict | None) -> None:
         aid = str(a["activityId"])
-        # Cheap check first: if the Garmin summary is unchanged, skip without downloading anything.
-        if existing and note_labels(existing).get("garminSummaryHash", {}).get("value") == _hash(a, fitparse.PARSER_VERSION):
-            self.res.unchanged += 1
+        tpl, _ = self.act_templates.resolve(a)
+        summary_hash = _hash(a, fitparse.PARSER_VERSION, RENDER_VERSION, tpl.note_id)
+        # Cheap check first: unchanged Garmin summary + same template -> skip without downloading anything.
+        if existing and note_labels(existing).get(tname("summaryHash"), {}).get("value") == summary_hash:
+            if self._fix_template_relation(existing["noteId"], existing.get("attributes", []), tpl):
+                self.res.updated.append(f"activity {existing.get('title')} (template link)")
+            else:
+                self.res.unchanged += 1
             return
         name, fit_bytes, err = self._fit_for(a, existing)
         fit = None
@@ -485,14 +646,12 @@ class Publisher:
         fit_attach = [(name or f"{aid}.fit", FIT_MIME, fit_bytes)] if fit_bytes and existing is None else []
         if fit_bytes and existing is not None and not any(
                 at.get("title", "").lower().endswith(".fit") for at in self.tri.attachments(existing["noteId"])):
-            fit_attach = [(name or f"{aid}.fit", FIT_MIME, fit_bytes)]
-            attach += fit_attach
-            fit_attach = []
-        lbls["garminSummaryHash"] = _hash(a, fitparse.PARSER_VERSION) if not err else "retry"
+            attach += [(name or f"{aid}.fit", FIT_MIME, fit_bytes)]
+        lbls["summaryHash"] = summary_hash if not err else "retry"
         self._upsert(kind="activity", existing=existing, parent=parent, title=title,
-                     position=start.hour * 100 + start.minute, tpl=self.act_tpl,
+                     position=start.hour * 100 + start.minute, tpl=tpl,
                      doc=activity_doc(a, lbls, fit, self.imperial, err), lbls=lbls,
-                     managed=ACTIVITY_LABELS + ("garminSummaryHash",), attachments=attach, always_attach=fit_attach)
+                     managed=ACTIVITY_LABELS, attachments=attach, always_attach=fit_attach)
 
     # -------------------------------------------------------------- run
     def run(self, start: date, end: date) -> dict:
@@ -500,10 +659,12 @@ class Publisher:
         log.info("Publishing %s -> %s to Trilium root %s", start, end, self.tri.root)
         self._load_folders()
         S, E = start.isoformat(), end.isoformat()
-        for n in self.tri.search(f'#fitnessDay >= "{S}" and #fitnessDay <= "{E}"'):
-            self.day_notes[note_labels(n)["fitnessDay"]["value"]] = n
-        existing_acts = {note_labels(n)["garminActivityId"]["value"]: n
-                         for n in self.tri.search(f'#garminActivityId and #startDate >= "{(start - timedelta(days=1)).isoformat()}"')}
+        day_label = tname("day")
+        for n in self.tri.search(f'#{day_label} >= "{S}" and #{day_label} <= "{E}"'):
+            self.day_notes[note_labels(n)[day_label]["value"]] = n
+        id_label = tname("activityId")
+        existing_acts = {note_labels(n)[id_label]["value"]: n for n in self.tri.search(
+            f'#{id_label} and #startDate >= "{(start - timedelta(days=1)).isoformat()}"')}
 
         days, failures = fetch_days(self.garmin, start, end)
         if failures:
@@ -552,8 +713,9 @@ def publish_once(settings: Settings, start: date | None = None, end: date | None
             start = end - timedelta(days=days - 1)
         else:
             # Resume from the newest day note (within the last 30 days), re-checking a few recent days.
-            recent = pub.tri.search(f'#fitnessDay >= "{(end - timedelta(days=30)).isoformat()}"')
-            latest = max((note_labels(n)["fitnessDay"]["value"] for n in recent), default=None)
+            day_label = tname("day")
+            recent = pub.tri.search(f'#{day_label} >= "{(end - timedelta(days=30)).isoformat()}"')
+            latest = max((note_labels(n)[day_label]["value"] for n in recent), default=None)
             if latest:
                 start = min(date.fromisoformat(latest), end) - timedelta(days=settings.publish_resync_days)
             else:
@@ -561,23 +723,84 @@ def publish_once(settings: Settings, start: date | None = None, end: date | None
     return pub.run(start, end)
 
 
-def check(settings: Settings) -> dict:
-    """Verify both credentials and the configured notes without writing anything."""
+def check(settings: Settings, recent_days: int = 30) -> dict:
+    """Verify credentials and configured notes, and show which template each recent activity type
+    resolves to. Never writes."""
     tri = Trilium(settings.trilium_url, settings.trilium_token(settings.trilium_sync_token_file),
                   settings.fitness_root_id or "-", read_only=True)
     out: dict[str, Any] = {"trilium_version": tri.app_info().get("appVersion")}
     root = tri.note(settings.fitness_root_id)
     out["root"] = {"id": root["noteId"], "title": root["title"], "type": root["type"],
-                   "labels": {a["name"]: a["value"] for a in root.get("attributes", []) if a["type"] == "label"}}
-    for key, nid in (("day_template", settings.day_template_id), ("activity_template", settings.activity_template_id)):
-        if nid:
-            t = tri.note(nid)
-            fmt = Format(t["type"], t.get("mime"))
-            has = fmt.find_user_section(tri.content(nid)) is not None
-            out[key] = {"id": nid, "title": t["title"], "type": t["type"], "mime": t.get("mime"),
-                        "has_notes_heading": has}
-    GarminPersonalApi(settings.api_key(), settings.base_url).check()
-    out["garmin"] = "ok"
+                   "relations": {a["name"]: a["value"] for a in root.get("attributes", [])
+                                 if a.get("type") == "relation" and a.get("noteId") == root["noteId"]}}
+
+    def title_of(nid: str) -> str:
+        try:
+            return f"{tri.note(nid)['title']} [{nid}]"
+        except Exception:
+            return f"? [{nid}]"
+
+    sample = []
+    for label in (tname("day"), tname("activityId")):
+        for n in tri.search(f"#{label}", limit=4):
+            links = [title_of(a["value"]) for a in n.get("attributes", [])
+                     if a.get("type") == "relation" and a.get("name") == "template" and a.get("noteId") == n["noteId"]]
+            sample.append({"note": n["title"], "kind": "day" if label == tname("day") else "activity",
+                           "template_links": links})
+    out["existing_notes_sample"] = sample
+
+    def describe(nid: str | None, missing: str) -> Any:
+        if not nid:
+            return missing
+        t = tri.note(nid)
+        fmt = Format(t["type"], t.get("mime"))
+        return {"id": nid, "title": t["title"], "type": t["type"],
+                "has_notes_heading": fmt.find_user_section(tri.content(nid)) is not None}
+
+    out["day_template"] = describe(settings.day_template_id, "not set - new notes get a plain 'Notes' heading")
+    out["fallback_activity_template"] = describe(settings.activity_template_id, "not set")
+    garmin = GarminPersonalApi(settings.api_key(), settings.base_url, settings.request_delay)
+    try:
+        garmin.check()
+        out["garmin"] = "ok"
+    except GarminApiError as e:
+        out["garmin"] = f"ERROR: {e}"
+        garmin = None  # still report the Trilium side; skip Garmin-dependent checks
+
+    stub = Publisher.__new__(Publisher)  # reuse template loading without a writable client
+    stub.tri, stub._templates = tri, {}
+    templates = ActivityTemplates(tri, settings.activity_templates_id,
+                                  stub.load_template(settings.activity_template_id), stub.load_template, garmin)
+    if not settings.activity_templates_id:
+        out["activity_templates"] = "FITNESS_ACTIVITY_TEMPLATES_NOTE_ID not set"
+    else:
+        folder = tri.note(settings.activity_templates_id)
+        listing = []
+        for cid in folder.get("childNoteIds", []):
+            c = tri.note(cid)
+            listing.append({"id": cid, "title": c["title"],
+                            "fitTemplateFor (raw)": label_values(c, TEMPLATE_MATCH_LABEL),
+                            "matches": template_keys(c)})
+        out["activity_templates"] = {
+            "folder": {"id": folder["noteId"], "title": folder["title"]},
+            "children": listing,
+            "type_map": {k: f"{t.title} [{t.note_id}]" for k, t in sorted(templates.by_type.items())},
+        }
+    if templates.conflicts:
+        out["template_conflicts"] = templates.conflicts
+    seen: dict[str, Any] = {}
+    today = date.today()
+    recent = fetch_activities(garmin, today - timedelta(days=recent_days - 1), today) if garmin else []
+    for a in recent:
+        at = a.get("activityType") if isinstance(a.get("activityType"), dict) else {}
+        chain = templates.chain(a)
+        key = chain[0] if chain else repr(at)
+        if key in seen:
+            continue
+        tpl, how = templates.resolve(a)
+        seen[key] = {"example": a.get("activityName"), "garmin_activityType": at, "tried": chain,
+                     "template": f"{tpl.title} [{tpl.note_id}] (matched: {how})" if tpl.note_id else "NO TEMPLATE"}
+    out[f"recent_activity_types_last_{recent_days}_days"] = seen if garmin else "skipped (Garmin unavailable)"
     return out
 
 

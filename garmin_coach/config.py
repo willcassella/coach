@@ -33,7 +33,8 @@ class Settings:
     trilium_sync_token_file: Path = Path(os.environ.get("TRILIUM_SYNC_TOKEN_FILE", "/run/secrets/trilium_sync_token"))
     fitness_root_id: str = os.environ.get("FITNESS_ROOT_NOTE_ID", "").strip()
     day_template_id: str = os.environ.get("FITNESS_DAY_TEMPLATE_ID", "").strip()
-    activity_template_id: str = os.environ.get("FITNESS_ACTIVITY_TEMPLATE_ID", "").strip()
+    activity_template_id: str = os.environ.get("FITNESS_ACTIVITY_TEMPLATE_ID", "").strip()  # fallback
+    activity_templates_id: str = os.environ.get("FITNESS_ACTIVITY_TEMPLATES_NOTE_ID", "").strip()
     display_units: str = os.environ.get("DISPLAY_UNITS", "imperial").strip().lower()
     publish_interval_minutes: float = _float("PUBLISH_INTERVAL_MINUTES", 60)
     publish_resync_days: int = _int("PUBLISH_RESYNC_DAYS", 3)

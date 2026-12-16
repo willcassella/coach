@@ -136,6 +136,13 @@ def make_handler(store: Store):
                 parent = body["parentNoteId"]
                 n = store.add(nid(), body["title"], parent, body.get("content", ""), body.get("type", "text"),
                               body.get("mime"))
+                # Like Trilium: apply the parent's ~child:template, and an inherited one from above.
+                for anc in [parent, *store.ancestors(parent)]:
+                    rel = next((a for a in store.notes[anc]["attributes"] if a["type"] == "relation"
+                                and a["name"] == "child:template" and (anc == parent or a.get("isInheritable"))), None)
+                    if rel:
+                        store.attr(n["noteId"], "relation", "template", rel["value"])
+                        break
                 return self._send(201, {"note": store.public(n), "branch": {"branchId": nid("b")}})
             if self.path == "/etapi/attributes":
                 return self._send(201, store.attr(body["noteId"], body["type"], body["name"], body["value"]))
