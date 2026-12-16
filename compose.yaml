@@ -25,7 +25,37 @@ services:
     cap_drop: [ALL]
     mem_limit: 256m
 
+  # Publishes Garmin data to Trilium (see README: garmin-sync). Configure it in .env.
+  garmin-sync:
+    build: .
+    image: garmin-coach:latest
+    container_name: garmin-sync
+    restart: unless-stopped
+    command: ["garmin-coach", "publish-serve"]
+    environment:
+      TZ: ${TZ:-America/Los_Angeles}
+      TRILIUM_URL: ${TRILIUM_URL:-}
+      FITNESS_ROOT_NOTE_ID: ${FITNESS_ROOT_NOTE_ID:-}
+      FITNESS_DAY_TEMPLATE_ID: ${FITNESS_DAY_TEMPLATE_ID:-}
+      FITNESS_ACTIVITY_TEMPLATE_ID: ${FITNESS_ACTIVITY_TEMPLATE_ID:-}
+      DISPLAY_UNITS: ${DISPLAY_UNITS:-imperial}
+      PUBLISH_INTERVAL_MINUTES: ${PUBLISH_INTERVAL_MINUTES:-60}
+      PUBLISH_INITIAL_DAYS: ${PUBLISH_INITIAL_DAYS:-7}
+      PUBLISH_RESYNC_DAYS: ${PUBLISH_RESYNC_DAYS:-3}
+    secrets:
+      - garmin_api_key
+      - trilium_sync_token
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    mem_limit: 256m
+
 secrets:
+  trilium_sync_token:
+    file: ./secrets/trilium_sync_token   # ETAPI token used only by garmin-sync
   garmin_api_key:
     file: ./secrets/garmin_api_key
   athlete_profile:

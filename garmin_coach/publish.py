@@ -1,0 +1,590 @@
+"""garmin-sync: publish Garmin data to Trilium.
+
+Tree (under the configured root, e.g. your Fitness calendar collection):
+    2026 / 12 - December / 15 - Tuesday            day note: daily metrics as labels + summary
+                                └── Morning Run      activity note: labels (incl. #startDate/#startTime
+                                                     for the Calendar view), summary, .FIT attached
+Notes are matched by #fitnessDay / #garminActivityId, so re-running never duplicates. A
+#garminSyncHash label lets unchanged notes be skipped without rewriting (no revision noise).
+Everything from the "Notes" heading down is the user's and is never modified.
+"""
+
+from __future__ import annotations
+
+import calendar
+import hashlib
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+from . import fitparse
+from .api import GarminApiError, GarminPersonalApi
+from .config import Settings
+from .extract import body_fat, first_key, num, weight_kg
+from .render import GENERATED_BY, Doc, Format, fmt_duration, merge, user_section_from_template
+from .sync import _as_list, _chunks, _date_of, _days
+from .trilium import Trilium, TriliumError, labels as note_labels
+
+log = logging.getLogger(__name__)
+
+KG_TO_LB = 2.20462
+M_PER_MI = 1609.344
+FIT_MIME = "application/vnd.ant.fit"
+
+DAY_LABELS = (
+    "fitnessDay", "steps", "floors", "activeKcal", "totalKcal", "restingHr", "minHr", "maxHr",
+    "intensityMinutes", "stressAvg", "bodyBatteryHigh", "bodyBatteryLow", "bodyBatteryCharged",
+    "bodyBatteryDrained", "spo2Avg", "respirationAvg", "sleepScore", "sleepHours", "deepSleepHours",
+    "lightSleepHours", "remSleepHours", "awakeHours", "sleepStart", "sleepEnd", "hrvLastNight",
+    "hrvWeeklyAvg", "hrvStatus", "weightKg", "weightLb", "bodyFatPct", "vo2max", "fitnessAge",
+    "hydrationMl", "garminSyncHash",
+)
+ACTIVITY_LABELS = (
+    "garminActivityId", "activityType", "startDate", "startTime", "endDate", "endTime", "durationMin",
+    "movingMin", "distanceKm", "distanceMi", "avgPaceMinPerMi", "avgPaceMinPerKm", "avgSpeedMph",
+    "avgHr", "maxHr", "calories", "aerobicTe", "anaerobicTe", "trainingLoad", "elevationGainM",
+    "hrDecouplingPct", "zone1Min", "zone2Min", "zone3Min", "zone4Min", "zone5Min", "iconClass",
+    "garminSyncHash",
+)
+ICONS = (("run", "bx bx-run"), ("cycl", "bx bx-cycling"), ("bik", "bx bx-cycling"), ("swim", "bx bx-swim"),
+         ("walk", "bx bx-walk"), ("hik", "bx bx-walk"), ("strength", "bx bx-dumbbell"),
+         ("yoga", "bx bx-body"), ("pilates", "bx bx-body"))
+
+
+# ============================================================================ helpers
+def _fmt_num(v: float | None, nd: int = 0) -> str | None:
+    if v is None:
+        return None
+    return f"{v:,.{nd}f}" if nd else f"{round(v):,}"
+
+
+def _label_val(v: Any) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, float):
+        v = round(v, 2)
+        return str(int(v)) if v.is_integer() else str(v)
+    return str(v)
+
+
+def _hdur(hours: str | None) -> str | None:
+    """'7.25' (hours, as stored in a label) -> '7:15:00'."""
+    return fmt_duration(float(hours) * 3600) if hours not in (None, "") else None
+
+
+def _hours(sec: float | None) -> float | None:
+    return round(sec / 3600, 2) if sec is not None else None
+
+
+def _local_clock(ms: float | None) -> str | None:
+    """Garmin '...TimestampLocal' values are epoch ms of local wall-clock time."""
+    if ms is None:
+        return None
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%H:%M")
+
+
+def _pace(seconds: float, meters: float, unit: float) -> str:
+    p = seconds / (meters / unit)
+    return f"{int(p // 60)}:{int(round(p % 60)):02d}"
+
+
+def _hash(*parts: Any) -> str:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(json.dumps(p, sort_keys=True, default=str).encode())
+    return h.hexdigest()[:16]
+
+
+# ============================================================================ Garmin fetch
+def fetch_days(api: GarminPersonalApi, start: date, end: date) -> tuple[dict[str, dict], list[str]]:
+    """Per-day raw Garmin payloads, plus a list of requests that failed."""
+    days: dict[str, dict] = {d.isoformat(): {} for d in _days(start, end)}
+    failures: list[str] = []
+
+    def put(kind: str, d: str | None, payload: Any) -> None:
+        if d in days and payload:
+            days[d][kind] = payload
+
+    def safe(fn):
+        try:
+            fn()
+        except GarminApiError as e:
+            log.warning("Garmin: %s", e)
+            failures.append(str(e)[:200])
+
+    for s, e in _chunks(start, end, 28):
+        S, E = s.isoformat(), e.isoformat()
+        safe(lambda: [put("sleep", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
+            "/sleep-service/sleep/dailySleepSummariesByDate", {"startDate": S, "endDate": E}), "dailySleepDTOs")])
+        safe(lambda: [put("hrv", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
+            f"/hrv-service/hrv/daily/{S}/{E}"), "hrvSummaries")])
+        safe(lambda: [put("weight", _date_of(i, ("summaryDate", "calendarDate", "date")), i) for i in _as_list(
+            api.request(f"/weight-service/weight/range/{S}/{E}", {"includeAll": "true"}), "dailyWeightSummaries")])
+        safe(lambda: [put("vo2max", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
+            f"/metrics-service/metrics/maxmet/daily/{S}/{E}"))])
+        safe(lambda: [put("hydration", _date_of(i, ("calendarDate", "date")), i) for i in _as_list(api.request(
+            f"/usersummary-service/stats/hydration/daily/{S}/{E}"), "values", "data")])
+    for d in _days(start, end):
+        D = d.isoformat()
+        safe(lambda: put("summary", D, api.request("/usersummary-service/usersummary/daily", {"calendarDate": D})))
+
+        def hr():
+            j = api.request("/wellness-service/wellness/dailyHeartRate", {"date": D})
+            if j:
+                j.pop("heartRateValues", None)
+            put("heart_rate", D, j)
+        safe(hr)
+        safe(lambda: put("fitness_age", D, api.request(f"/fitnessage-service/fitnessage/v2/{D}")))
+    return days, failures
+
+
+def fetch_activities(api: GarminPersonalApi, start: date, end: date) -> list[dict]:
+    out, offset = [], 0
+    while True:
+        page = _as_list(api.request("/activitylist-service/activities/search/activities", {
+            "start": offset, "limit": 100, "startDate": start.isoformat(), "endDate": end.isoformat()}))
+        out += [a for a in page if a.get("activityId") is not None]
+        if len(page) < 100:
+            return out
+        offset += 100
+
+
+# ============================================================================ content builders
+def day_labels(d: str, raw: dict) -> dict[str, str]:
+    s, hr, sl, hrv = raw.get("summary", {}), raw.get("heart_rate", {}), raw.get("sleep", {}), raw.get("hrv", {})
+    mod, vig = num(s, "moderateIntensityMinutes"), num(s, "vigorousIntensityMinutes")
+    kg = weight_kg(raw["weight"]) if raw.get("weight") else None
+    vo2 = raw.get("vo2max")
+    vals = {
+        "fitnessDay": d,
+        "steps": num(s, "totalSteps"), "floors": num(s, "floorsAscended"),
+        "activeKcal": num(s, "activeKilocalories"), "totalKcal": num(s, "totalKilocalories"),
+        "restingHr": num(hr, "restingHeartRate") or num(s, "restingHeartRate"),
+        "minHr": num(hr, "minHeartRate") or num(s, "minHeartRate"),
+        "maxHr": num(hr, "maxHeartRate") or num(s, "maxHeartRate"),
+        "intensityMinutes": (mod or 0) + 2 * (vig or 0) if mod is not None or vig is not None else None,
+        "stressAvg": num(s, "averageStressLevel"),
+        "bodyBatteryHigh": num(s, "bodyBatteryHighestValue"), "bodyBatteryLow": num(s, "bodyBatteryLowestValue"),
+        "bodyBatteryCharged": num(s, "bodyBatteryChargedValue"), "bodyBatteryDrained": num(s, "bodyBatteryDrainedValue"),
+        "spo2Avg": num(s, "averageSpo2"), "respirationAvg": num(s, "avgWakingRespirationValue"),
+        "sleepScore": num(sl, "overall", "sleepScore"),
+        "sleepHours": _hours(num(sl, "sleepTimeSeconds")), "deepSleepHours": _hours(num(sl, "deepSleepSeconds")),
+        "lightSleepHours": _hours(num(sl, "lightSleepSeconds")), "remSleepHours": _hours(num(sl, "remSleepSeconds")),
+        "awakeHours": _hours(num(sl, "awakeSleepSeconds")),
+        "sleepStart": _local_clock(num(sl, "sleepStartTimestampLocal")),
+        "sleepEnd": _local_clock(num(sl, "sleepEndTimestampLocal")),
+        "hrvLastNight": num(hrv, "lastNightAvg"), "hrvWeeklyAvg": num(hrv, "weeklyAvg"),
+        "hrvStatus": first_key(hrv, ("status",)),
+        "weightKg": kg, "weightLb": round(kg * KG_TO_LB, 1) if kg else None,
+        "bodyFatPct": body_fat(raw["weight"]) if raw.get("weight") else None,
+        "vo2max": num((vo2 or {}).get("generic") or vo2 or {}, "vo2MaxPreciseValue", "vo2MaxValue") if vo2 else None,
+        "fitnessAge": num(raw.get("fitness_age") or {}, "fitnessAge"),
+        "hydrationMl": num(raw.get("hydration") or {}, "valueInML", "totalIntakeInML", "intakeInML"),
+    }
+    return {k: v for k, v in ((k, _label_val(v)) for k, v in vals.items()) if v is not None}
+
+
+def day_doc(lbl: dict[str, str], imperial: bool) -> Doc:
+    g = lbl.get
+    doc = Doc().p(GENERATED_BY, italic=True)
+    sleep = [("Sleep score", g("sleepScore")),
+             ("Asleep", _hdur(g("sleepHours"))),
+             ("Bedtime → wake", f"{g('sleepStart')} → {g('sleepEnd')}" if g("sleepStart") and g("sleepEnd") else None),
+             ("Deep / light / REM / awake", " / ".join(_hdur(g(k)) or "–" for k in
+              ("deepSleepHours", "lightSleepHours", "remSleepHours", "awakeHours")) if g("sleepHours") else None)]
+    recovery = [("Resting HR", f"{g('restingHr')} bpm" if g("restingHr") else None),
+                ("HRV (last night / 7-day)", f"{g('hrvLastNight')} / {g('hrvWeeklyAvg') or '–'} ms" if g("hrvLastNight") else None),
+                ("HRV status", (g("hrvStatus") or "").replace("_", " ").title() or None),
+                ("Body Battery (high / low)", f"{g('bodyBatteryHigh')} / {g('bodyBatteryLow')}" if g("bodyBatteryHigh") else None),
+                ("Body Battery (charged / drained)", f"+{g('bodyBatteryCharged')} / −{g('bodyBatteryDrained')}" if g("bodyBatteryCharged") else None),
+                ("Avg stress", g("stressAvg")), ("Avg SpO₂", f"{g('spo2Avg')}%" if g("spo2Avg") else None),
+                ("Avg waking respiration", f"{g('respirationAvg')} brpm" if g("respirationAvg") else None)]
+    activity = [("Steps", _fmt_num(float(g("steps"))) if g("steps") else None), ("Floors", g("floors")),
+                ("Intensity minutes", g("intensityMinutes")),
+                ("Calories (active / total)", f"{_fmt_num(float(g('activeKcal')))} / {_fmt_num(float(g('totalKcal')))}"
+                 if g("activeKcal") and g("totalKcal") else None),
+                ("Heart rate (min / max)", f"{g('minHr')} / {g('maxHr')} bpm" if g("minHr") and g("maxHr") else None)]
+    weight = None
+    if g("weightKg"):
+        weight = f"{g('weightLb')} lb" if imperial else f"{g('weightKg')} kg"
+    body = [("Weight", weight), ("Body fat", f"{g('bodyFatPct')}%" if g("bodyFatPct") else None),
+            ("VO₂ max", g("vo2max")), ("Fitness age", g("fitnessAge")),
+            ("Hydration", (f"{round(float(g('hydrationMl')) / 29.5735)} fl oz" if imperial else f"{g('hydrationMl')} ml")
+             if g("hydrationMl") else None)]
+    for title, rows in (("Sleep", sleep), ("Recovery", recovery), ("Activity", activity), ("Body", body)):
+        if any(v not in (None, "") for _, v in rows):
+            doc.h(2, title).kv(rows)
+    return doc
+
+
+def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
+    atype = str(first_key(a, ("typeKey",)) or "activity")
+    start_local = str(a.get("startTimeLocal") or "")[:19]
+    start_dt = datetime.fromisoformat(start_local.replace(" ", "T")) if start_local else None
+    elapsed = num(a, "elapsedDuration", "duration")
+    end_dt = start_dt + timedelta(seconds=elapsed) if start_dt and elapsed else None
+    dist, dur = num(a, "distance"), num(a, "duration")
+    moving = num(a, "movingDuration")
+    vals: dict[str, Any] = {
+        "garminActivityId": a.get("activityId"), "activityType": atype,
+        "startDate": start_dt.date().isoformat() if start_dt else None,
+        "startTime": start_dt.strftime("%H:%M") if start_dt else None,
+        "endDate": end_dt.date().isoformat() if end_dt else None,
+        "endTime": end_dt.strftime("%H:%M") if end_dt else None,
+        "durationMin": round(dur / 60, 1) if dur else None, "movingMin": round(moving / 60, 1) if moving else None,
+        "distanceKm": round(dist / 1000, 2) if dist else None, "distanceMi": round(dist / M_PER_MI, 2) if dist else None,
+        "avgHr": num(a, "averageHR"), "maxHr": num(a, "maxHR"), "calories": num(a, "calories"),
+        "aerobicTe": num(a, "aerobicTrainingEffect"), "anaerobicTe": num(a, "anaerobicTrainingEffect"),
+        "trainingLoad": round(num(a, "activityTrainingLoad")) if num(a, "activityTrainingLoad") else None,
+        "elevationGainM": round(num(a, "elevationGain")) if num(a, "elevationGain") else None,
+        "iconClass": next((icon for key, icon in ICONS if key in atype), "bx bx-stopwatch"),
+    }
+    if dist and dur and dist > 100:
+        if any(k in atype for k in ("run", "walk", "hik")):
+            vals["avgPaceMinPerMi"] = round(dur / 60 / (dist / M_PER_MI), 2)
+            vals["avgPaceMinPerKm"] = round(dur / 60 / (dist / 1000), 2)
+        elif any(k in atype for k in ("cycl", "bik")):
+            vals["avgSpeedMph"] = round(dist / M_PER_MI / (dur / 3600), 1)
+    if fit:
+        if fit.get("hr_decoupling_pct") is not None:
+            vals["hrDecouplingPct"] = fit["hr_decoupling_pct"]
+        for z in fit.get("hr_zones", []):
+            if 1 <= z["zone"] <= 5:
+                vals[f"zone{z['zone']}Min"] = round(z["seconds"] / 60, 1)
+    return {k: v for k, v in ((k, _label_val(v)) for k, v in vals.items()) if v is not None}
+
+
+def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, imperial: bool, fit_error: str | None) -> Doc:
+    g = lbl.get
+    unit, uname = (M_PER_MI, "mi") if imperial else (1000.0, "km")
+    doc = Doc().p(GENERATED_BY, italic=True)
+    dist = num(a, "distance")
+    pace = None
+    if g("avgPaceMinPerMi"):
+        pace = _pace(num(a, "duration"), dist, unit) + f" /{uname}"
+    elif g("avgSpeedMph"):
+        pace = f"{g('avgSpeedMph')} mph" if imperial else f"{round(dist / 1000 / (num(a, 'duration') / 3600), 1)} km/h"
+    summary = [
+        ("Type", g("activityType", "").replace("_", " ").title()),
+        ("Start", f"{g('startDate')} {g('startTime')}" if g("startTime") else None),
+        ("Duration", fmt_duration(num(a, "duration"))),
+        ("Moving time", fmt_duration(num(a, "movingDuration"))),
+        ("Distance", f"{g('distanceMi')} mi" if imperial and g("distanceMi") else (f"{g('distanceKm')} km" if g("distanceKm") else None)),
+        ("Pace" if g("avgPaceMinPerMi") else "Speed", pace),
+        ("Elevation gain", (f"{round(float(g('elevationGainM')) * 3.28084)} ft" if imperial else f"{g('elevationGainM')} m")
+         if g("elevationGainM") else None),
+        ("Heart rate (avg / max)", f"{g('avgHr')} / {g('maxHr')} bpm" if g("avgHr") else None),
+        ("Calories", g("calories")),
+        ("Training effect (aerobic / anaerobic)", f"{g('aerobicTe')} / {g('anaerobicTe')}" if g("aerobicTe") else None),
+        ("Training load", g("trainingLoad")),
+        ("HR decoupling", f"{g('hrDecouplingPct')}%" if g("hrDecouplingPct") else None),
+    ]
+    doc.h(2, "Summary").kv(summary)
+    if a.get("description"):
+        doc.p(str(a["description"]))
+    if fit:
+        zones = [z for z in fit.get("hr_zones", []) if 1 <= z["zone"] <= 5]
+        if zones and any(z["seconds"] for z in zones):
+            total = sum(z["seconds"] for z in zones) or 1
+            doc.h(2, "Heart rate zones").table(["Zone", "Up to", "Time", "%"], [
+                [z["zone"], f"{z['upper_bpm']} bpm" if z.get("upper_bpm") else "", fmt_duration(z["seconds"]),
+                 f"{round(100 * z['seconds'] / total)}%"] for z in zones])
+        splits = fit.get("splits") or []
+        if len(splits) > 1 and dist:
+            doc.h(2, f"Splits ({uname})").table(["Mile" if imperial else "Km", "Time", "Pace", "Avg HR", "Elev"], [[
+                s["n"] if s["distance_m"] >= unit * 0.95 else f"{s['distance_m'] / unit:.2f}",
+                fmt_duration(s["seconds"]), _pace(s["seconds"], s["distance_m"], unit),
+                s.get("avg_hr") or "",
+                (f"{round(s['elev_change_m'] * 3.28084):+} ft" if imperial else f"{round(s['elev_change_m']):+} m")
+                if s.get("elev_change_m") is not None else ""] for s in splits])
+        laps = fit.get("laps") or []
+        if len(laps) > 1:
+            doc.h(2, "Laps").table(["Lap", "Distance", "Time", "Avg HR", "Max HR"], [[
+                l["n"], (f"{l['distance_m'] / unit:.2f} {uname}" if l.get("distance_m") else ""),
+                fmt_duration(l.get("seconds")), l.get("avg_hr") or "", l.get("max_hr") or ""] for l in laps])
+        if fit.get("sets"):
+            doc.h(2, "Sets").table(["Set", "Exercise", "Reps", "Weight", "Time"], [[
+                s["n"], s.get("exercise", "").title(), s.get("reps") or "",
+                (f"{round(s['weight_kg'] * KG_TO_LB)} lb" if imperial else f"{s['weight_kg']} kg") if s.get("weight_kg") else "",
+                fmt_duration(s.get("seconds"))] for s in fit["sets"]])
+    elif fit_error:
+        doc.p(f"FIT file could not be analysed: {fit_error}", italic=True)
+    return doc
+
+
+# ============================================================================ publisher
+@dataclass
+class Template:
+    note_id: str | None
+    fmt: Format
+    user_section: str
+
+
+@dataclass
+class Result:
+    created: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)
+    unchanged: int = 0
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        return {"created": self.created, "updated": self.updated, "unchanged": self.unchanged,
+                "warnings": self.warnings, "errors": self.errors}
+
+
+class Publisher:
+    def __init__(self, garmin: GarminPersonalApi, tri: Trilium, settings: Settings):
+        self.garmin, self.tri, self.s = garmin, tri, settings
+        self.imperial = settings.display_units != "metric"
+        self.res = Result()
+        self.day_tpl = self._template(settings.day_template_id)
+        self.act_tpl = self._template(settings.activity_template_id or settings.day_template_id)
+        self.years: dict[str, str] = {}
+        self.months: dict[str, str] = {}
+        self.day_notes: dict[str, dict] = {}
+
+    def _template(self, note_id: str | None) -> Template:
+        if not note_id:
+            return Template(None, Format(), Format().notes_heading())
+        n = self.tri.note(note_id)
+        fmt = Format(n.get("type", "text"), n.get("mime"))
+        return Template(note_id, fmt, user_section_from_template(fmt, self.tri.content(note_id)))
+
+    # -------------------------------------------------------------- folders
+    def _load_folders(self) -> None:
+        for n in self.tri.search("#fitnessYear"):
+            self.years[note_labels(n)["fitnessYear"]["value"]] = n["noteId"]
+        for n in self.tri.search("#fitnessMonth"):
+            self.months[note_labels(n)["fitnessMonth"]["value"]] = n["noteId"]
+
+    def _folder(self, key: str, cache: dict, parent: str, title: str, label: str, position: int) -> str:
+        if key not in cache:
+            note = self.tri.create_note(parent, title, "", "text", position=position)
+            self.tri.add_attribute(note["noteId"], "label", label, key)
+            cache[key] = note["noteId"]
+            self.res.created.append(f"folder {title}")
+        return cache[key]
+
+    def _month_folder(self, d: date) -> str:
+        year = self._folder(str(d.year), self.years, self.tri.root, str(d.year), "fitnessYear", d.year)
+        return self._folder(f"{d:%Y-%m}", self.months, year, f"{d.month:02d} - {calendar.month_name[d.month]}",
+                            "fitnessMonth", d.month * 10)
+
+    # -------------------------------------------------------------- generic note upsert
+    def _upsert(self, *, kind: str, existing: dict | None, parent: str | None, title: str, position: int,
+                tpl: Template, doc: Doc, lbls: dict[str, str], managed: tuple[str, ...],
+                attachments: list[tuple[str, str, bytes]], always_attach: list[tuple[str, str, bytes]] = ()) -> dict:
+        generated = tpl.fmt.render(doc)
+        digest = _hash(generated, lbls, title, [(t, m, hashlib.sha256(b).hexdigest()) for t, m, b in attachments])
+        lbls = {**lbls, "garminSyncHash": digest}
+        if existing and note_labels(existing).get("garminSyncHash", {}).get("value") == digest:
+            self.res.unchanged += 1
+            return existing
+
+        if existing is None:
+            note = self.tri.create_note(parent, title, merge(tpl.fmt, generated, None, tpl.user_section),
+                                        tpl.fmt.note_type, tpl.fmt.mime, position)
+            for name, value in lbls.items():
+                self.tri.add_attribute(note["noteId"], "label", name, value)
+            if tpl.note_id:
+                self.tri.add_attribute(note["noteId"], "relation", "template", tpl.note_id)
+            for t, m, b in [*attachments, *always_attach]:
+                self.tri.put_attachment(note["noteId"], t, m, b, existing=[])
+            self.res.created.append(f"{kind} {title}")
+            return note
+
+        nid = existing["noteId"]
+        if existing.get("title") != title:
+            self.tri.set_title(nid, title)
+        current = self.tri.content(nid)
+        new = merge(tpl.fmt, generated, current, tpl.user_section)
+        if new is None:
+            self.res.warnings.append(f"{kind} '{existing.get('title')}' has no 'Notes' heading - left its content "
+                                     "unchanged (labels still updated). Add the heading to resume updates.")
+        elif new != current:
+            self.tri.set_content(nid, new)
+        have = note_labels(existing)
+        for name, value in lbls.items():
+            if name not in have:
+                self.tri.add_attribute(nid, "label", name, value)
+            elif have[name].get("value") != value:
+                self.tri.set_attribute_value(nid, have[name]["attributeId"], value)
+        for name in managed:
+            if name in have and name not in lbls:
+                self.tri.delete_attribute(nid, have[name]["attributeId"])
+        if tpl.note_id and not any(a.get("type") == "relation" and a.get("name") == "template"
+                                   for a in existing.get("attributes", [])):
+            self.tri.add_attribute(nid, "relation", "template", tpl.note_id)
+        current_att = self.tri.attachments(nid)
+        for t, m, b in attachments:
+            self.tri.put_attachment(nid, t, m, b, existing=current_att)
+        self.res.updated.append(f"{kind} {title}")
+        return existing
+
+    # -------------------------------------------------------------- days
+    def publish_day(self, d: str, raw: dict) -> str:
+        day = date.fromisoformat(d)
+        lbls = day_labels(d, raw)
+        title = f"{day.day:02d} - {calendar.day_name[day.weekday()]}"
+        existing = self.day_notes.get(d)
+        parent = None if existing else self._month_folder(day)
+        attach = [("garmin-daily.json", "application/json",
+                   json.dumps(raw, indent=1, sort_keys=True, default=str).encode())] if raw else []
+        note = self._upsert(kind="day", existing=existing, parent=parent, title=title, position=day.day * 10,
+                            tpl=self.day_tpl, doc=day_doc(lbls, self.imperial), lbls=lbls, managed=DAY_LABELS,
+                            attachments=attach)
+        self.day_notes[d] = note
+        return note["noteId"]
+
+    # -------------------------------------------------------------- activities
+    def _fit_for(self, a: dict, existing: dict | None) -> tuple[str | None, bytes | None, str | None]:
+        """Return (filename, fit bytes, error). Re-uses the attachment already in Trilium if present."""
+        if existing:
+            for att in self.tri.attachments(existing["noteId"]):
+                if att.get("title", "").lower().endswith(".fit"):
+                    return att["title"], self.tri.attachment_content(att["attachmentId"]), None
+        try:
+            blob = self.garmin.request(f"/download-service/files/activity/{a['activityId']}", raw=True)
+            if not blob:
+                return None, None, "Garmin returned no file"
+            name, fit = fitparse.extract_fit(blob)
+            return name, fit, None
+        except (GarminApiError, ValueError, OSError) as e:
+            return None, None, str(e)[:200]
+
+    def publish_activity(self, a: dict, existing: dict | None) -> None:
+        aid = str(a["activityId"])
+        # Cheap check first: if the Garmin summary is unchanged, skip without downloading anything.
+        if existing and note_labels(existing).get("garminSummaryHash", {}).get("value") == _hash(a, fitparse.PARSER_VERSION):
+            self.res.unchanged += 1
+            return
+        name, fit_bytes, err = self._fit_for(a, existing)
+        fit = None
+        if fit_bytes:
+            try:
+                fit = fitparse.summarise(fit_bytes, M_PER_MI if self.imperial else 1000.0)
+            except Exception as e:  # malformed or unusual file: still publish the summary
+                err = f"{type(e).__name__}: {e}"[:200]
+        if err:
+            self.res.warnings.append(f"activity {aid}: {err}")
+        lbls = activity_labels(a, fit)
+        start = datetime.fromisoformat(str(a.get("startTimeLocal"))[:19].replace(" ", "T"))
+        day_key = start.date().isoformat()
+        parent = None
+        if existing is None:
+            if day_key not in self.day_notes:
+                self.publish_day(day_key, {})
+            parent = self.day_notes[day_key]["noteId"]
+        title = str(a.get("activityName") or lbls.get("activityType", "Activity").replace("_", " ").title())
+        attach = [("garmin-activity.json", "application/json",
+                   json.dumps({"summary": a, "fit_analysis": fit}, indent=1, sort_keys=True, default=str).encode())]
+        fit_attach = [(name or f"{aid}.fit", FIT_MIME, fit_bytes)] if fit_bytes and existing is None else []
+        if fit_bytes and existing is not None and not any(
+                at.get("title", "").lower().endswith(".fit") for at in self.tri.attachments(existing["noteId"])):
+            fit_attach = [(name or f"{aid}.fit", FIT_MIME, fit_bytes)]
+            attach += fit_attach
+            fit_attach = []
+        lbls["garminSummaryHash"] = _hash(a, fitparse.PARSER_VERSION) if not err else "retry"
+        self._upsert(kind="activity", existing=existing, parent=parent, title=title,
+                     position=start.hour * 100 + start.minute, tpl=self.act_tpl,
+                     doc=activity_doc(a, lbls, fit, self.imperial, err), lbls=lbls,
+                     managed=ACTIVITY_LABELS + ("garminSummaryHash",), attachments=attach, always_attach=fit_attach)
+
+    # -------------------------------------------------------------- run
+    def run(self, start: date, end: date) -> dict:
+        t0 = time.time()
+        log.info("Publishing %s -> %s to Trilium root %s", start, end, self.tri.root)
+        self._load_folders()
+        S, E = start.isoformat(), end.isoformat()
+        for n in self.tri.search(f'#fitnessDay >= "{S}" and #fitnessDay <= "{E}"'):
+            self.day_notes[note_labels(n)["fitnessDay"]["value"]] = n
+        existing_acts = {note_labels(n)["garminActivityId"]["value"]: n
+                         for n in self.tri.search(f'#garminActivityId and #startDate >= "{(start - timedelta(days=1)).isoformat()}"')}
+
+        days, failures = fetch_days(self.garmin, start, end)
+        if failures:
+            self.res.warnings.append(f"{len(failures)} Garmin request(s) failed (first: {failures[0]}); existing "
+                                     "day notes were left as they are this run so no metrics are lost.")
+        for d, raw in days.items():
+            if not raw:
+                continue  # nothing recorded that day (or not yet)
+            if failures and d in self.day_notes:
+                continue
+            try:
+                self.publish_day(d, raw)
+            except Exception as e:  # one bad day shouldn't stop the run
+                self.res.errors.append(f"day {d}: {type(e).__name__}: {e}")
+                log.exception("day %s failed", d)
+
+        for a in fetch_activities(self.garmin, start, end):
+            try:
+                self.publish_activity(a, existing_acts.get(str(a["activityId"])))
+            except Exception as e:
+                self.res.errors.append(f"activity {a.get('activityId')}: {type(e).__name__}: {e}")
+                log.exception("activity %s failed", a.get("activityId"))
+        out = {"start": S, "end": E, **self.res.as_dict(), "seconds": round(time.time() - t0, 1)}
+        log.info("Publish finished: %d created, %d updated, %d unchanged, %d warnings, %d errors",
+                 len(self.res.created), len(self.res.updated), self.res.unchanged,
+                 len(self.res.warnings), len(self.res.errors))
+        return out
+
+
+# ============================================================================ entry points
+def make_publisher(settings: Settings) -> Publisher:
+    if not settings.fitness_root_id:
+        raise RuntimeError("FITNESS_ROOT_NOTE_ID is not set (see .env).")
+    tri = Trilium(settings.trilium_url, settings.trilium_token(settings.trilium_sync_token_file),
+                  settings.fitness_root_id)
+    garmin = GarminPersonalApi(settings.api_key(), settings.base_url, settings.request_delay)
+    return Publisher(garmin, tri, settings)
+
+
+def publish_once(settings: Settings, start: date | None = None, end: date | None = None,
+                 days: int | None = None) -> dict:
+    pub = make_publisher(settings)
+    end = end or date.today()
+    if start is None:
+        if days:
+            start = end - timedelta(days=days - 1)
+        else:
+            # Resume from the newest day note (within the last 30 days), re-checking a few recent days.
+            recent = pub.tri.search(f'#fitnessDay >= "{(end - timedelta(days=30)).isoformat()}"')
+            latest = max((note_labels(n)["fitnessDay"]["value"] for n in recent), default=None)
+            if latest:
+                start = min(date.fromisoformat(latest), end) - timedelta(days=settings.publish_resync_days)
+            else:
+                start = end - timedelta(days=settings.publish_initial_days - 1)
+    return pub.run(start, end)
+
+
+def check(settings: Settings) -> dict:
+    """Verify both credentials and the configured notes without writing anything."""
+    tri = Trilium(settings.trilium_url, settings.trilium_token(settings.trilium_sync_token_file),
+                  settings.fitness_root_id or "-", read_only=True)
+    out: dict[str, Any] = {"trilium_version": tri.app_info().get("appVersion")}
+    root = tri.note(settings.fitness_root_id)
+    out["root"] = {"id": root["noteId"], "title": root["title"], "type": root["type"],
+                   "labels": {a["name"]: a["value"] for a in root.get("attributes", []) if a["type"] == "label"}}
+    for key, nid in (("day_template", settings.day_template_id), ("activity_template", settings.activity_template_id)):
+        if nid:
+            t = tri.note(nid)
+            fmt = Format(t["type"], t.get("mime"))
+            has = fmt.find_user_section(tri.content(nid)) is not None
+            out[key] = {"id": nid, "title": t["title"], "type": t["type"], "mime": t.get("mime"),
+                        "has_notes_heading": has}
+    GarminPersonalApi(settings.api_key(), settings.base_url).check()
+    out["garmin"] = "ok"
+    return out
+
+
+def serve(settings: Settings) -> None:
+    while True:
+        try:
+            publish_once(settings)
+        except Exception:
+            log.exception("Publish run failed")
+        time.sleep(settings.publish_interval_minutes * 60)

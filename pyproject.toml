@@ -7,6 +7,7 @@ dependencies = [
     "mcp>=2.3,<3",
     "icalendar>=6.1,<8",
     "recurring-ical-events>=3.3,<4",
+    "garmin-fit-sdk>=21.200,<22",
 ]
 
 [project.scripts]

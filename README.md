@@ -2,7 +2,7 @@
 
 A self-hosted bridge between your Garmin data and an AI coach.
 
-```
+```text
 Garmin Connect ──(official Personal API, your key)──▶ sync service ──▶ SQLite (Docker volume, on your Mac)
                                                                           │ read-only
                                           Claude Desktop / local model ◀──┘ MCP server (stdio, docker exec)
@@ -17,7 +17,7 @@ Google Calendar ──(secret iCal addresses you choose, read-only)────�
 ## What gets synced
 
 | Data | Endpoint | Notes |
-|---|---|---|
+| --- | --- | --- |
 | Daily summary (steps, calories) | `usersummary/daily`, `v2/dailysummaries` | v2 adds stress and intensity minutes |
 | Resting / min / max HR | `wellness/dailyHeartRate` | intraday samples dropped |
 | Sleep (duration, stages, score) | `sleep/dailySleepSummariesByDate` | |
@@ -37,9 +37,11 @@ The Personal API is **read-only**, so the coach can suggest workouts but can't p
 You need Docker Desktop, OrbStack or Colima, plus the Claude desktop app.
 
 ### 1. Create your Garmin Personal API key
+
 On the web, open Garmin Connect → **Settings → Personal API Key → Create Key**. Choose the longest expiry (1 year). Garmin shows the key **only once**.
 
 ### 2. Add your API key
+
 Copy the key to your clipboard, then run the following in the project folder. Using `pbpaste` keeps the key out of your shell history:
 
 ```bash
@@ -47,6 +49,7 @@ pbpaste > secrets/garmin_api_key && chmod 600 secrets/garmin_api_key
 ```
 
 ### 3. Point it at your athlete profile
+
 The profile holds your preferences, nutrition and health notes; goals come from the goals calendar. It's read from a **Trilium shared note**, so you can edit it in Trilium:
 
 1. Share the note in Trilium and copy its share URL. Use the raw form (append `?raw`, or add the `#shareRaw` label) so Trilium returns the note content instead of a web page.
@@ -56,9 +59,11 @@ The profile holds your preferences, nutrition and health notes; goals come from 
 Markdown and Trilium rich-text (HTML) notes both work; HTML is converted to Markdown-style text. Edits show up within 5 minutes. If Trilium can't be reached (e.g. you're off your tailnet), the coach falls back to `config/athlete_profile.md` and is told the fallback may be stale.
 
 ### 3b. Connect your calendars (optional)
+
 See [Calendars](#calendars). Skip for now if you like, but `secrets/calendars` must exist. It can be all comments.
 
 ### 4. Build and start
+
 ```bash
 docker compose up -d --build
 docker exec garmin-coach garmin-coach check      # "OK - Garmin accepted the API key."
@@ -86,6 +91,49 @@ To try it, start a chat with *"Use garmin-coach: look at my last 4 weeks and pla
 
 For best results, create a Claude **Project** for coaching so your conversations stay in one place.
 
+## garmin-sync: publishing to Trilium
+
+A second container, `garmin-sync`, publishes your Garmin data into Trilium as a journal-style tree under a note you choose, such as your Fitness Calendar collection:
+
+```text
+Fitness
+└── 2026
+    └── 12 - December
+        └── 15 - Tuesday        day note: sleep, recovery, activity and body metrics
+            ├── Morning Run     activity note: summary, HR zones, splits, laps; original .FIT attached
+            └── Strength        activity note: sets / reps / weight from the FIT file
+```
+
+- **Labels hold the data.** Day notes carry `#fitnessDay`, `#sleepScore`, `#restingHr`, `#hrvLastNight`, `#weightLb`, `#steps` and so on. Activity notes carry `#garminActivityId`, `#activityType`, `#distanceMi`, `#avgHr`, `#zone2Min`, `#hrDecouplingPct` and so on. You can search them in Trilium, e.g. `#sleepScore < 60`.
+- **Activities appear on the Calendar view.** Activity notes get `#startDate`/`#startTime`/`#endDate`/`#endTime` and an icon. The Calendar collection searches nested notes by default, so they show up under the year/month/day folders. Day and folder notes have no dates, so they don't appear on the calendar.
+- **Your `## Notes` section is never touched.** Everything above the "Notes" heading is regenerated on each sync. Everything from the heading down is yours and is never changed. New notes copy that section from your template, and are linked to it with `~template`. If a note has lost its Notes heading, the sync leaves its content alone, updates only the labels, and logs a warning.
+- **Attachments.** Each note gets the raw Garmin data (`garmin-daily.json` / `garmin-activity.json`). Activity notes also get the original `.FIT` file. That file includes the GPS track; the generated summary doesn't.
+- **Only changed notes are rewritten.** Unchanged notes are skipped using a `#garminSyncHash` label, so Trilium doesn't pile up note revisions. Notes are matched by `#fitnessDay` / `#garminActivityId`, so re-running never creates duplicates.
+- **Partial Garmin failures don't lose data.** If any Garmin request fails during a run, existing day notes are left as they are until the next run, so no metrics are removed.
+- **Scoped writes.** Trilium ETAPI tokens can access everything. The sync client only writes to notes it has confirmed are inside `FITNESS_ROOT_NOTE_ID`, and refuses anything else. Your journal is never written to.
+
+### Set up
+
+1. Create an ETAPI token in Trilium (Options → ETAPI), named e.g. "garmin-sync". With the token on your clipboard:
+   `pbpaste > secrets/trilium_sync_token && chmod 600 secrets/trilium_sync_token`
+2. Edit `.env` (created from `.env.example`): set `TRILIUM_URL`, `FITNESS_ROOT_NOTE_ID` and `FITNESS_DAY_TEMPLATE_ID`. Start with a **test root note** inside your Fitness calendar.
+3. Build and check. `publish-check` only reads, it never writes:
+
+   ```bash
+   docker compose build
+   docker compose run --rm garmin-sync garmin-coach publish-check
+   ```
+
+   Make sure the root title is the one you expect, and that the template shows `"has_notes_heading": true`.
+4. Publish the last week once and review it in Trilium:
+   `docker compose run --rm garmin-sync garmin-coach publish --days 7`
+5. Start the service. It syncs every hour, re-checking the last 3 days:
+   `docker compose up -d garmin-sync`
+
+**Backfilling more history:** run `docker compose run --rm garmin-sync garmin-coach publish --start 2026-01-01`. Because notes are matched by date and activity ID, you can safely re-run it over a range that's already been published. A year takes roughly 20–30 minutes, mostly from Garmin rate-limit spacing.
+
+**Moving to the real root:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ROOT_NOTE_ID` in `.env` and run `docker compose up -d garmin-sync` (or `publish --days 7` first).
+
 ## Calendars
 
 The coach can read Google calendars and plan training and meals around them. Access is read-only, through each calendar's **secret iCal address**. There's no Google Cloud project and no OAuth app, and only the calendars you list are visible.
@@ -96,19 +144,22 @@ The coach can read Google calendars and plan training and meals around them. Acc
 | `goals` | a dedicated "Training goals" calendar | treats events as races and goals; replaces the Goals section of `athlete_profile.md` |
 
 **Set up:**
+
 1. In Google Calendar on the web, go to **Settings → (pick the calendar) → Integrate calendar**, and copy **Secret address in iCal format**.
 2. Add one line per calendar to `secrets/calendars`, in the form `label | role | url`:
-   ```
+
+   ```text
    Personal | schedule | https://calendar.google.com/calendar/ical/.../private-.../basic.ics
    Training goals | goals | https://calendar.google.com/calendar/ical/.../private-.../basic.ics
    ```
+
 3. Restart the container: `docker compose up -d` (or `--build` after a code update).
 
 The secret address works like a read-only password for that calendar. Keep it in `secrets/`, which is git-ignored. If it ever leaks, click **Reset** next to it in Google Calendar. Work (Google Workspace) calendars may have the secret address disabled by your admin.
 
 **Writing goal and race events:** put the event on the race or target date and use the title as its name. Add `Key: value` lines to the description and the coach reads them as structured details. Any other text is passed along as notes:
 
-```
+```text
 Title:        SF Half Marathon            (all-day, on race day)
 Description:  Priority: A
               Goal: sub 1:45
@@ -127,7 +178,7 @@ Feeds are fetched when the coach asks and cached for 10 minutes. Recurring event
 ## Tools the model gets
 
 | Tool | Purpose |
-|---|---|
+| --- | --- |
 | `get_athlete_profile` | goals and races (goals calendar), your profile file, Garmin settings and HR zones |
 | `get_overview` | last 7 days at a glance, plus weight trend, recovery, sync status and the next 7 days of your schedule |
 | `get_upcoming_schedule` | schedule-calendar events for the next 1–60 days, with travel/meal/race hints |
@@ -170,6 +221,7 @@ The server is standard MCP over stdio, so any MCP-capable client can launch it w
 ## Tests
 
 - `python -m tests.test_end_to_end` runs the full sync and every tool against a fake Garmin API, with no network or real data.
+- `python -m tests.test_publish` runs garmin-sync end to end against fake Garmin and Trilium servers. It covers the tree layout, labels, FIT attachments, preserving your Notes section, skipping unchanged notes, partial Garmin failures, the write guard, and Markdown templates.
 - `python -m tests.test_profile_source` checks profile loading against a fake Trilium share (Markdown, HTML, credentials, fallback).
 - `python -m tests.test_calendars` checks calendar parsing with synthetic feeds: recurring events, multi-day trips, time zones, cancelled events and goal details.
 
