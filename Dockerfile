@@ -14,7 +14,8 @@ ENV PYTHONUNBUFFERED=1 \
     GARMIN_DB_PATH=/data/garmin.db \
     GARMIN_API_KEY_FILE=/run/secrets/garmin_api_key \
     ATHLETE_PROFILE_PATH=/config/athlete_profile.md \
-    GARMIN_CALENDARS_FILE=/run/secrets/calendars
+    GARMIN_CALENDARS_FILE=/run/secrets/calendars \
+    ATHLETE_PROFILE_URL_FILE=/run/secrets/athlete_profile
 
 USER coach
 VOLUME ["/data"]

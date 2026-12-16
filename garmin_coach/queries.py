@@ -14,6 +14,7 @@ from typing import Any
 
 from . import db
 from .extract import body_fat, first_key, num, weight_kg
+from .profile_source import load_profile
 
 KG_TO_LB = 2.20462
 M_TO_MI = 0.000621371
@@ -258,7 +259,7 @@ def data_status(conn) -> dict:
             "kinds": kinds}
 
 
-def profile(conn, profile_path: Path) -> dict:
+def profile(conn, profile_path: Path, profile_url_file: Path = Path("/nonexistent")) -> dict:
     out: dict[str, Any] = {}
     row = conn.execute("SELECT json FROM records WHERE kind='profile' AND key='settings'").fetchone()
     if row:
@@ -273,11 +274,11 @@ def profile(conn, profile_path: Path) -> dict:
     row = conn.execute("SELECT json FROM records WHERE kind='hr_zones' AND key='current'").fetchone()
     if row:
         out["heart_rate_zones"] = json.loads(row["json"])
-    try:
-        out["athlete_profile"] = profile_path.read_text()
-    except OSError:
-        out["athlete_profile"] = None
-        out["note"] = f"No athlete profile at {profile_path}. Ask the user about goals, diet and injuries."
+    loaded = load_profile(profile_url_file, profile_path)
+    out["athlete_profile"] = loaded["text"]
+    out["athlete_profile_source"] = loaded["source"]
+    if loaded.get("warning"):
+        out["note"] = loaded["warning"]
     return out
 
 

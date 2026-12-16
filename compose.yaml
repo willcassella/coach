@@ -12,9 +12,10 @@ services:
     secrets:
       - garmin_api_key
       - calendars
+      - athlete_profile
     volumes:
       - garmin-data:/data
-      - ./config:/config:ro
+      - ./config:/config:ro            # athlete_profile.md = fallback if Trilium is unreachable
     # No ports are published: nothing in this container listens on the network.
     read_only: true
     tmpfs:
@@ -27,6 +28,8 @@ services:
 secrets:
   garmin_api_key:
     file: ./secrets/garmin_api_key
+  athlete_profile:
+    file: ./secrets/athlete_profile  # Trilium share URL (+ optional user:pass line)
   calendars:
     file: ./secrets/calendars        # secret iCal addresses (see README: Calendars)
 

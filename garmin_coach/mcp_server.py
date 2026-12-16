@@ -61,10 +61,10 @@ def _db() -> Iterator[sqlite3.Connection]:
 @mcp.tool(annotations=READ_ONLY)
 def get_athlete_profile() -> dict:
     """The user's goals and races (from their goals calendar), preferences, injuries and equipment
-    (from their profile file), plus Garmin profile settings (age, height, lactate threshold, units)
+    (from their profile note in Trilium, or the local fallback file), plus Garmin profile settings (age, height, lactate threshold, units)
     and heart-rate zones. Call this first."""
     with _db() as conn:
-        out = queries.profile(conn, settings.profile_path)
+        out = queries.profile(conn, settings.profile_path, settings.profile_url_file)
     out["goals_and_races"] = calendars.goals_and_races(settings.calendars_file)
     return out
 

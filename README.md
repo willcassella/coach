@@ -46,8 +46,14 @@ Copy the key to your clipboard, then run the following in the project folder. Us
 pbpaste > secrets/garmin_api_key && chmod 600 secrets/garmin_api_key
 ```
 
-### 3. Fill in your athlete profile
-Edit `config/athlete_profile.md` with your goals, preferences and injuries. The coach reads it at the start of every conversation. Changes take effect immediately, with no restart.
+### 3. Point it at your athlete profile
+The profile holds your preferences, nutrition and health notes; goals come from the goals calendar. It's read from a **Trilium shared note**, so you can edit it in Trilium:
+
+1. Share the note in Trilium and copy its share URL. Use the raw form (append `?raw`, or add the `#shareRaw` label) so Trilium returns the note content instead of a web page.
+2. Put the URL on the first line of `secrets/athlete_profile`. If the note has `#shareCredentials="user:pass"`, put `user:pass` on the second line.
+3. Check what the coach will see: `docker exec garmin-coach garmin-coach profile`
+
+Markdown and Trilium rich-text (HTML) notes both work; HTML is converted to Markdown-style text. Edits show up within 5 minutes. If Trilium can't be reached (e.g. you're off your tailnet), the coach falls back to `config/athlete_profile.md` and is told the fallback may be stale.
 
 ### 3b. Connect your calendars (optional)
 See [Calendars](#calendars). Skip for now if you like, but `secrets/calendars` must exist. It can be all comments.
@@ -164,6 +170,7 @@ The server is standard MCP over stdio, so any MCP-capable client can launch it w
 ## Tests
 
 - `python -m tests.test_end_to_end` runs the full sync and every tool against a fake Garmin API, with no network or real data.
+- `python -m tests.test_profile_source` checks profile loading against a fake Trilium share (Markdown, HTML, credentials, fallback).
 - `python -m tests.test_calendars` checks calendar parsing with synthetic feeds: recurring events, multi-day trips, time zones, cancelled events and goal details.
 
 Install the dependencies with `pip install .` (Python 3.10+).
