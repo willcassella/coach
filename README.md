@@ -105,7 +105,7 @@ Fitness
 ```
 
 - **Labels hold the data, in two namespaces**, so they can never collide with Trilium's built-in attributes:
-  - `#fit…` is general fitness data: `#fitDay`, `#fitSteps`, `#fitRestingHr`, `#fitHrvLastNight` (ms), `#fitSleepHours`, `#fitWeightLb`, `#fitVo2max`, `#fitActivityType`, `#fitDistanceMi`, `#fitAvgHr`, `#fitZone2Min`, `#fitHrDecouplingPct` and so on.
+  - `#fit…` is general fitness data: `#fitDay`, `#fitSteps`, `#fitRestingHr`, `#fitHrvLastNight` (ms), `#fitSleepHours`, `#fitWeightLb`, `#fitVo2max`, `#fitActivityType`, `#fitDistanceMi`, `#fitAvgHr`, `#fitZone2Min`, `#fitHrDecouplingPct`, `#fitStartLoc`, `#fitEndLoc` and so on.
   - `#garmin…` is Garmin IDs, Garmin-proprietary scores and sync bookkeeping: `#garminActivityId`, `#garminSleepScore`, `#garminBodyBattery…`, `#garminStressAvg`, `#garminHrvStatus`, `#garminFitnessAge`, `#garminTrainingLoad`, `#garminAerobicTe`/`#garminAnaerobicTe`, `#garminSyncHash`.
   - You can search them, e.g. `#garminSleepScore < 60` or `#fitDistanceMi > 10`.
   - The only unprefixed labels are the Trilium built-ins used on purpose: `startDate`/`startTime`/`endDate`/`endTime` and `calendar:title`.
@@ -126,7 +126,13 @@ Fitness
   - Making the templates folder a **Table** collection gives you an editable overview of types, colors and icons.
   - Keep activity templates free of child notes: Trilium copies a template's children into notes that use it.
 - **Your `## Notes` section is never touched.** Everything above the "Notes" heading is regenerated on each sync. Everything from the heading down is yours and is never changed. New notes copy that section from your template, and are linked to it with `~template`. If a note has lost its Notes heading, the sync leaves its content alone, updates only the labels, and logs a warning.
-- **Attachments.** Each note gets the raw Garmin data (`garmin-daily.json` / `garmin-activity.json`). Activity notes also get the original `.FIT` file. That file includes the GPS track; the generated summary doesn't.
+- **Garmin Connect link.** Each activity note's summary starts with a link to the activity on Garmin Connect.
+- **Empty days are skipped.** A day gets a note only if something was recorded or logged (steps, sleep, heart rate, HRV, weight…) or it has an activity. Values Garmin fills in regardless (baseline calories, fitness age) don't count. Months and years without any such day get no folder.
+- **Original files in any format.** Activities recorded on a watch come with their FIT file. Imported activities keep whatever was uploaded:
+  - TCX and GPX files are analysed too: splits, HR decoupling, and laps for TCX. For GPX, distance is computed from the track coordinates. HR zone times only appear when the file records them, which watch-recorded FIT files do.
+  - Other formats are attached as-is, with a note that detailed analysis isn't available.
+- **Start and end locations.** `#fitStartLoc` and `#fitEndLoc` hold `"lat,lon"` in decimal degrees, from Garmin's activity summary or, failing that, the original file.
+- **Attachments.** Each note gets the raw Garmin data (`garmin-daily.json` / `garmin-activity.json`). Activity notes also get the original file (FIT, TCX or GPX), including the full GPS track.
 - **Only changed notes are rewritten.** Unchanged notes are skipped using a `#garminSyncHash` label, so Trilium doesn't pile up note revisions. Notes are matched by `#fitnessDay` / `#garminActivityId`, so re-running never creates duplicates.
 - **Partial Garmin failures don't lose data.** If any Garmin request fails during a run, existing day notes are left as they are until the next run, so no metrics are removed.
 - **Scoped writes.** Trilium ETAPI tokens can access everything. The sync client only writes to notes it has confirmed are inside `FITNESS_ACTIVITIES_NOTE_ID`, and refuses anything else. Your journal is never written to.

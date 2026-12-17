@@ -45,6 +45,17 @@ class Doc:
             self.blocks.append(("table", headers, rows))
         return self
 
+    def link(self, href: str, text: str) -> "Doc":
+        """A paragraph holding a single link."""
+        self.blocks.append(("link", href, text))
+        return self
+
+    def links(self, items: list[tuple[str, str]]) -> "Doc":
+        """[(href, text)] rendered as a bullet list of internal links."""
+        if items:
+            self.blocks.append(("links", items))
+        return self
+
     def kv(self, pairs: list[tuple[str, Any]]) -> "Doc":
         return self.table(None, [[k, v] for k, v in pairs if v not in (None, "")])
 
@@ -57,6 +68,12 @@ def to_html(doc: Doc) -> str:
         elif b[0] == "p":
             text = html.escape(b[1])
             out.append(f"<p><i>{text}</i></p>" if b[2] else f"<p>{text}</p>")
+        elif b[0] == "link":
+            out.append(f'<p><a href="{html.escape(b[1])}">{html.escape(b[2])}</a></p>')
+        elif b[0] == "links":
+            out.append("<ul>" + "".join(
+                f'<li><a class="reference-link" href="{html.escape(href)}">{html.escape(text)}</a></li>'
+                for href, text in b[1]) + "</ul>")
         elif b[0] == "table":
             _, headers, rows = b
             parts = ['<figure class="table"><table>']
@@ -81,6 +98,10 @@ def to_markdown(doc: Doc) -> str:
             out.append("#" * b[1] + " " + b[2])
         elif b[0] == "p":
             out.append(f"_{b[1]}_" if b[2] else b[1])
+        elif b[0] == "link":
+            out.append(f"[{b[2]}]({b[1]})")
+        elif b[0] == "links":
+            out.append("\n".join(f"- [{text}]({href})" for href, text in b[1]))
         elif b[0] == "table":
             _, headers, rows = b
             width = max(len(headers or []), max(len(r) for r in rows))

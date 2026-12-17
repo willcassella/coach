@@ -163,7 +163,7 @@ class Trilium:
         self._call("DELETE", f"/attributes/{attribute_id}")
 
     def put_attachment(self, note_id: str, title: str, mime: str, content: bytes,
-                       existing: list[dict] | None = None) -> None:
+                       existing: list[dict] | None = None) -> dict:
         """Create or replace the attachment called `title` on a note (two-step upload per ETAPI docs)."""
         self._require_scope(note_id)
         current = existing if existing is not None else self.attachments(note_id)
@@ -173,6 +173,12 @@ class Trilium:
                 "ownerId": note_id, "role": "file", "mime": mime, "title": title, "content": ""})
         self._call("PUT", f"/attachments/{match['attachmentId']}/content", data=content,
                    content_type="application/octet-stream")
+        return match
+
+
+def attachment_href(note_id: str, attachment_id: str) -> str:
+    """Trilium's internal link to an attachment (what the editor inserts for attachment links)."""
+    return f"#root/{note_id}?viewMode=attachments&attachmentId={attachment_id}"
 
 
 def label_values(note: dict, name: str) -> list[str]:

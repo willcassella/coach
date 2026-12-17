@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import time
+import zipfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -32,13 +33,14 @@ from .config import Settings
 from .extract import body_fat, first_key, num, weight_kg
 from .render import GENERATED_BY, Doc, Format, fmt_duration, merge, user_section_from_template
 from .sync import _as_list, _chunks, _date_of, _days
-from .trilium import Trilium, TriliumError, label_values, labels as note_labels, own_relations
+from .trilium import Trilium, TriliumError, attachment_href, label_values, labels as note_labels, own_relations
 
 log = logging.getLogger(__name__)
 
 KG_TO_LB = 2.20462
 M_PER_MI = 1609.344
-FIT_MIME = "application/vnd.ant.fit"
+ORIGINAL_EXTS = (".fit", ".tcx", ".gpx", ".bin")
+GARMIN_ACTIVITY_URL = "https://connect.garmin.com/modern/activity/{id}"
 
 # Internal (short) label names; written to Trilium via tname().
 DAY_LABELS = (
@@ -53,8 +55,24 @@ ACTIVITY_LABELS = (
     "activityId", "activityType", "startDate", "startTime", "endDate", "endTime", "durationMin",
     "movingMin", "distanceKm", "distanceMi", "avgPaceMinPerMi", "avgPaceMinPerKm", "avgSpeedMph",
     "avgHr", "maxHr", "calories", "aerobicTe", "anaerobicTe", "trainingLoad", "elevationGainM",
-    "hrDecouplingPct", "zone1Min", "zone2Min", "zone3Min", "zone4Min", "zone5Min", "summaryHash", "syncHash",
+    "hrDecouplingPct", "zone1Min", "zone2Min", "zone3Min", "zone4Min", "zone5Min", "startLoc", "endLoc",
+    "summaryHash", "syncHash",
 )
+# Day metrics that only exist if something was actually recorded or logged. Garmin fills in other
+# values (e.g. BMR calories, fitness age) even for days with no data, so those don't count.
+MEANINGFUL_DAY = {
+    "steps", "floors", "activeKcal", "restingHr", "minHr", "maxHr", "intensityMinutes", "stressAvg",
+    "bodyBatteryHigh", "bodyBatteryLow", "bodyBatteryCharged", "bodyBatteryDrained", "spo2Avg",
+    "respirationAvg", "sleepScore", "sleepHours", "hrvLastNight", "weightKg", "bodyFatPct", "vo2max",
+    "hydrationMl",
+}
+
+
+def day_has_data(lbls: dict[str, str]) -> bool:
+    """lbls: internal names -> values."""
+    return any(k in MEANINGFUL_DAY and v not in ("0", "0.0", "") for k, v in lbls.items())
+
+
 # Trilium built-ins we set deliberately; everything else gets the "garmin" prefix.
 BUILTIN = {"startDate", "startTime", "endDate", "endTime", "calendar:title"}
 # Garmin IDs, Garmin/Firstbeat proprietary scores and our own sync bookkeeping -> "garmin" prefix.
@@ -68,7 +86,7 @@ TEMPLATE_MATCH_LABEL = "fitTemplateFor"
 DEFAULT_TEMPLATE_KEY = "default"
 DAY_TEMPLATE_KEY = "day"
 # Bump when note rendering or labels change, so existing notes are refreshed on the next run.
-RENDER_VERSION = "3"
+RENDER_VERSION = "5"  # 4: attachment links; 5: Garmin Connect link
 
 
 def tname(name: str) -> str:
@@ -297,6 +315,14 @@ def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
             vals["avgPaceMinPerKm"] = round(dur / 60 / (dist / 1000), 2)
         elif any(k in atype for k in ("cycl", "bik")):
             vals["avgSpeedMph"] = round(dist / M_PER_MI / (dur / 3600), 1)
+    # Start/end position as "lat,lon": Garmin's summary first, else the original file.
+    for key, glat, glon, fkey in (("startLoc", "startLatitude", "startLongitude", "start_position"),
+                                  ("endLoc", "endLatitude", "endLongitude", "end_position")):
+        lat, lon = num(a, glat), num(a, glon)
+        if (lat is None or lon is None) and fit and fit.get(fkey):
+            lat, lon = fit[fkey]
+        if lat is not None and lon is not None and not (lat == 0 and lon == 0):
+            vals[key] = f"{lat:.6f},{lon:.6f}"
     if fit:
         if fit.get("hr_decoupling_pct") is not None:
             vals["hrDecouplingPct"] = fit["hr_decoupling_pct"]
@@ -306,10 +332,13 @@ def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
     return {k: v for k, v in ((k, _label_val(v)) for k, v in vals.items()) if v is not None}
 
 
-def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, imperial: bool, fit_error: str | None) -> Doc:
+def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, imperial: bool, fit_error: str | None,
+                 info: str | None = None) -> Doc:
     g = lbl.get
     unit, uname = (M_PER_MI, "mi") if imperial else (1000.0, "km")
     doc = Doc().p(GENERATED_BY, italic=True)
+    if a.get("activityId") is not None:
+        doc.link(GARMIN_ACTIVITY_URL.format(id=a["activityId"]), "Open in Garmin Connect")
     dist = num(a, "distance")
     pace = None
     if g("avgPaceMinPerMi"):
@@ -330,6 +359,8 @@ def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, imperial: bool,
         ("Training effect (aerobic / anaerobic)", f"{g('aerobicTe')} / {g('anaerobicTe')}" if g("aerobicTe") else None),
         ("Training load", g("trainingLoad")),
         ("HR decoupling", f"{g('hrDecouplingPct')}%" if g("hrDecouplingPct") else None),
+        ("Start location", g("startLoc")),
+        ("End location", g("endLoc") if g("endLoc") != g("startLoc") else None),
     ]
     doc.h(2, "Summary").kv(summary)
     if a.get("description"):
@@ -360,7 +391,9 @@ def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, imperial: bool,
                 (f"{round(s['weight_kg'] * KG_TO_LB)} lb" if imperial else f"{s['weight_kg']} kg") if s.get("weight_kg") else "",
                 fmt_duration(s.get("seconds"))] for s in fit["sets"]])
     elif fit_error:
-        doc.p(f"FIT file could not be analysed: {fit_error}", italic=True)
+        doc.p(f"The original file could not be analysed: {fit_error}", italic=True)
+    elif info:
+        doc.p(info, italic=True)
     return doc
 
 
@@ -470,6 +503,7 @@ class Publisher:
         self.years: dict[str, str] = {}
         self.months: dict[str, str] = {}
         self.day_notes: dict[str, dict] = {}
+        self.raw_days: dict[str, dict] = {}
 
     def load_template(self, note_id: str | None) -> Template:
         if not note_id:
@@ -519,6 +553,21 @@ class Publisher:
             self.tri.add_attribute(nid, "relation", "template", tpl.note_id)
         return True
 
+    # -------------------------------------------------------------- attachments
+    @staticmethod
+    def _is_ours(title: str) -> bool:
+        return title.startswith("garmin-") and title.endswith(".json") or title.lower().endswith(ORIGINAL_EXTS)
+
+    def _with_files(self, doc: Doc, nid: str, atts: list[dict]) -> Doc:
+        """Append links to the attachments the sync manages. Trilium erases attachments that
+        aren't referenced from their note's text after a timeout (eraseUnusedAttachmentsAfterSeconds,
+        30 days by default), so the generated section must always link them."""
+        ours = sorted((a for a in atts if self._is_ours(a.get("title", ""))), key=lambda a: a["title"])
+        if not ours:
+            return doc
+        out = Doc(list(doc.blocks))
+        return out.h(2, "Files").links([(attachment_href(nid, a["attachmentId"]), a["title"]) for a in ours])
+
     # -------------------------------------------------------------- generic note upsert
     def _upsert(self, *, kind: str, existing: dict | None, parent: str | None, title: str, position: int,
                 tpl: Template, doc: Doc, lbls: dict[str, str], managed: tuple[str, ...],
@@ -537,25 +586,36 @@ class Publisher:
             return existing
 
         if existing is None:
+            # Create, upload attachments, then write the content (which links the attachments).
             note = self.tri.create_note(parent, title, merge(tpl.fmt, generated, None, tpl.user_section),
                                         tpl.fmt.note_type, tpl.fmt.mime, position)
+            nid = note["noteId"]
             for name, value in tl.items():
-                self.tri.add_attribute(note["noteId"], "label", name, value)
+                self.tri.add_attribute(nid, "label", name, value)
             # Re-read: Trilium may already have attached a template (e.g. from a parent's ~child:template).
-            self._fix_template_relation(note["noteId"], self.tri.note(note["noteId"]).get("attributes", []), tpl)
-            for t, m, b in [*attachments, *always_attach]:
-                self.tri.put_attachment(note["noteId"], t, m, b, existing=[])
+            self._fix_template_relation(nid, self.tri.note(nid).get("attributes", []), tpl)
+            atts = [self.tri.put_attachment(nid, t, m, b, existing=[]) for t, m, b in [*attachments, *always_attach]]
+            if atts:
+                self.tri.set_content(nid, merge(tpl.fmt, tpl.fmt.render(self._with_files(doc, nid, atts)),
+                                                None, tpl.user_section))
             self.res.created.append(f"{kind} {title}")
             return note
 
         nid = existing["noteId"]
         if existing.get("title") != title:
             self.tri.set_title(nid, title)
+        # Attachments first, so the content saved below references every one of them.
+        current_att = self.tri.attachments(nid)
+        for t, m, b in attachments:
+            att = self.tri.put_attachment(nid, t, m, b, existing=current_att)
+            if att not in current_att and not any(c.get("attachmentId") == att.get("attachmentId") for c in current_att):
+                current_att.append(att)
         current = self.tri.content(nid)
-        new = merge(tpl.fmt, generated, current, tpl.user_section)
+        new = merge(tpl.fmt, tpl.fmt.render(self._with_files(doc, nid, current_att)), current, tpl.user_section)
         if new is None:
             self.res.warnings.append(f"{kind} '{existing.get('title')}' has no 'Notes' heading - left its content "
-                                     "unchanged (labels still updated). Add the heading to resume updates.")
+                                     "unchanged (labels still updated). Add the heading to resume updates; until "
+                                     "then Trilium may erase this note's attachments after its timeout.")
         elif new != current:
             self.tri.set_content(nid, new)
         have = note_labels(existing)
@@ -569,9 +629,6 @@ class Publisher:
                 self.tri.delete_attribute(nid, have[name]["attributeId"])
         # Point ~template at the right template (it changes if the type->template mapping changes).
         self._fix_template_relation(nid, existing.get("attributes", []), tpl)
-        current_att = self.tri.attachments(nid)
-        for t, m, b in attachments:
-            self.tri.put_attachment(nid, t, m, b, existing=current_att)
         self.res.updated.append(f"{kind} {title}")
         return existing
 
@@ -594,20 +651,23 @@ class Publisher:
         return note["noteId"]
 
     # -------------------------------------------------------------- activities
-    def _fit_for(self, a: dict, existing: dict | None) -> tuple[str | None, bytes | None, str | None]:
-        """Return (filename, fit bytes, error). Re-uses the attachment already in Trilium if present."""
+    def _original_for(self, a: dict, existing: dict | None) -> tuple[str | None, bytes | None, str, str | None, bool]:
+        """(filename, bytes, kind, error, already_attached). Re-uses the attachment in Trilium if present,
+        otherwise downloads the original file (FIT, TCX, GPX, ...) from Garmin."""
         if existing:
             for att in self.tri.attachments(existing["noteId"]):
-                if att.get("title", "").lower().endswith(".fit"):
-                    return att["title"], self.tri.attachment_content(att["attachmentId"]), None
+                title = att.get("title", "")
+                if title.lower().endswith(ORIGINAL_EXTS):
+                    data = self.tri.attachment_content(att["attachmentId"])
+                    return title, data, fitparse.sniff(title, data), None, True
         try:
             blob = self.garmin.request(f"/download-service/files/activity/{a['activityId']}", raw=True)
             if not blob:
-                return None, None, "Garmin returned no file"
-            name, fit = fitparse.extract_fit(blob)
-            return name, fit, None
-        except (GarminApiError, ValueError, OSError) as e:
-            return None, None, str(e)[:200]
+                return None, None, "other", "Garmin returned no file", False
+            name, data, kind = fitparse.extract_original(blob, str(a["activityId"]))
+            return name, data, kind, None, False
+        except (GarminApiError, ValueError, OSError, zipfile.BadZipFile) as e:
+            return None, None, "other", str(e)[:200], False
 
     def publish_activity(self, a: dict, existing: dict | None) -> None:
         aid = str(a["activityId"])
@@ -620,35 +680,37 @@ class Publisher:
             else:
                 self.res.unchanged += 1
             return
-        name, fit_bytes, err = self._fit_for(a, existing)
-        fit = None
-        if fit_bytes:
+        name, data, kind, err, attached = self._original_for(a, existing)
+        analysis, note = None, None
+        if data and kind in fitparse.ANALYSABLE:
             try:
-                fit = fitparse.summarise(fit_bytes, M_PER_MI if self.imperial else 1000.0)
+                analysis = fitparse.analyse(data, kind, M_PER_MI if self.imperial else 1000.0)
             except Exception as e:  # malformed or unusual file: still publish the summary
-                err = f"{type(e).__name__}: {e}"[:200]
+                err = f"{kind.upper()} file could not be analysed: {type(e).__name__}: {e}"[:200]
+        elif data:
+            note = ("The original file is in a format that can't be analysed; detailed analysis (splits, "
+                    "laps, zones) is available for FIT, TCX and GPX files.")
         if err:
             self.res.warnings.append(f"activity {aid}: {err}")
-        lbls = activity_labels(a, fit)
+        lbls = activity_labels(a, analysis)
         start = datetime.fromisoformat(str(a.get("startTimeLocal"))[:19].replace(" ", "T"))
         day_key = start.date().isoformat()
         parent = None
         if existing is None:
             if day_key not in self.day_notes:
-                self.publish_day(day_key, {})
+                self.publish_day(day_key, self.raw_days.get(day_key, {}))
             parent = self.day_notes[day_key]["noteId"]
         title = str(a.get("activityName") or lbls.get("activityType", "Activity").replace("_", " ").title())
         attach = [("garmin-activity.json", "application/json",
-                   json.dumps({"summary": a, "fit_analysis": fit}, indent=1, sort_keys=True, default=str).encode())]
-        fit_attach = [(name or f"{aid}.fit", FIT_MIME, fit_bytes)] if fit_bytes and existing is None else []
-        if fit_bytes and existing is not None and not any(
-                at.get("title", "").lower().endswith(".fit") for at in self.tri.attachments(existing["noteId"])):
-            attach += [(name or f"{aid}.fit", FIT_MIME, fit_bytes)]
+                   json.dumps({"summary": a, "file_analysis": analysis}, indent=1, sort_keys=True,
+                              default=str).encode())]
+        original = [(name, fitparse.MIMES.get(kind, fitparse.MIMES["other"]), data)] if data and not attached else []
         lbls["summaryHash"] = summary_hash if not err else "retry"
         self._upsert(kind="activity", existing=existing, parent=parent, title=title,
                      position=start.hour * 100 + start.minute, tpl=tpl,
-                     doc=activity_doc(a, lbls, fit, self.imperial, err), lbls=lbls,
-                     managed=ACTIVITY_LABELS, attachments=attach, always_attach=fit_attach)
+                     doc=activity_doc(a, lbls, analysis, self.imperial, err, note), lbls=lbls,
+                     managed=ACTIVITY_LABELS, attachments=attach + (original if existing else []),
+                     always_attach=original if existing is None else [])
 
     # -------------------------------------------------------------- run
     def run(self, start: date, end: date) -> dict:
@@ -667,9 +729,10 @@ class Publisher:
         if failures:
             self.res.warnings.append(f"{len(failures)} Garmin request(s) failed (first: {failures[0]}); existing "
                                      "day notes were left as they are this run so no metrics are lost.")
+        self.raw_days = days
         for d, raw in days.items():
-            if not raw:
-                continue  # nothing recorded that day (or not yet)
+            if not raw or not day_has_data(day_labels(d, raw)):
+                continue  # nothing recorded that day (activity-only days get a note when the activity is published)
             if failures and d in self.day_notes:
                 continue
             try:

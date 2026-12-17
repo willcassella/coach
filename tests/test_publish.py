@@ -198,7 +198,14 @@ def main():
     assert fit_att["content"] == FIT_BYTES[L(store, run, "activityId")], "FIT attachment must be the original bytes"
     assert fit_att["mime"] == "application/vnd.ant.fit" and "garmin-activity.json" in atts
     assert "Splits (mi)" in run["content"] and "Heart rate zones" in run["content"]
-    assert "45200" not in json.dumps(json.loads(atts["garmin-activity.json"]["content"])["fit_analysis"]), "no GPS"
+    assert f'href="https://connect.garmin.com/modern/activity/{store.label(run, "garminActivityId")}"' in run["content"]
+    # Every attachment the sync manages is linked from the generated section (else Trilium erases it).
+    for note in (run, d0, strength):
+        for att in (a for a in store.attachments.values() if a["ownerId"] == note["noteId"]):
+            assert f"attachmentId={att['attachmentId']}" in note["content"].split("<h2>Notes</h2>")[0], \
+                (note["title"], att["title"])
+    # FIT positions are semicircles: 452000000 * 180 / 2**31 = 37.886202 (fake Garmin summary has no coordinates)
+    assert store.label(run, "fitStartLoc") == "37.886202,-122.375786", store.label(run, "fitStartLoc")
     assert "Bench Press" in strength["content"] and "132 lb" in strength["content"]
     # journal untouched
     assert store.notes["jday"]["content"] == "<p>private journal</p>" and not any("jday" in w or "journal" in w for w in store.writes)
