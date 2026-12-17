@@ -44,6 +44,32 @@ def main():
     r = load("p_md", trilium="http://127.0.0.1:9")
     assert r["text"] is None and "cannot reach Trilium" in r["warning"], r
     assert not [w for w in store.writes], "profile loading never writes"
+
+    # nested lists: no blank lines inside a list, and pretty-printed HTML matches compact HTML
+    from coach.trilium.profile import html_to_text
+    pretty = """<h2>
+\tPrefs
+</h2>
+<ul>
+\t<li data-list-item-id="a">
+\t\tDays:
+\t\t<ul>
+\t\t\t<li>All days.</li>
+\t\t\t<li>
+\t\t\t\tSunday 10k.
+\t\t\t</li>
+\t\t</ul>
+\t</li>
+\t<li>Gym</li>
+</ul>
+<p>
+\tAfter.
+</p>"""
+    want = "## Prefs\n\n- Days:\n  - All days.\n  - Sunday 10k.\n- Gym\n\nAfter."
+    assert html_to_text(pretty) == want, repr(html_to_text(pretty))
+    import re as _re
+    assert html_to_text(_re.sub(r">\\s+<", "><", pretty)) == want
+    assert html_to_text("<ol><li><p>One</p><ol><li>a</li></ol></li><li>Two</li></ol>") == "1. One\n   1. a\n2. Two"
     srv.shutdown()
     print("\nPROFILE CHECKS PASSED")
 

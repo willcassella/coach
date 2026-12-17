@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import random
 from datetime import date, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 TOKEN = "fake.jwt.token"

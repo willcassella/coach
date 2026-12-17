@@ -10,7 +10,6 @@ from datetime import date, timedelta
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from tests import fake_garmin as tg
 from tests import fake_trilium as ft
 from tests import test_sync as tp
 

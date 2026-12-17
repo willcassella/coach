@@ -6,7 +6,7 @@ import itertools
 import json
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 TOKEN = "etapi-test-token"
 _ids = itertools.count(1)

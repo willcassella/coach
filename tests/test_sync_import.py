@@ -4,7 +4,6 @@ Run: python -m tests.test_sync_import"""
 from __future__ import annotations
 
 import io
-import json
 import tempfile
 import threading
 import zipfile
