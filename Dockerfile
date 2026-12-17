@@ -16,5 +16,5 @@ ENV PYTHONUNBUFFERED=1 \
 
 USER coach
 # The coach container just stays up as the target of `docker exec -i coach coach mcp`
-# (one MCP server process per Claude session). garmin-sync runs `coach sync-activities`.
+# (one MCP server process per Claude session), and `docker exec coach coach sync-activities ...` syncs.
 CMD ["python", "-c", "import signal; signal.pause()"]

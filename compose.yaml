@@ -4,7 +4,10 @@ services:
   coach:
     build: .
     image: coach:latest
-    container_name: coach   # Claude Desktop connects with `docker exec -i coach coach mcp`
+    # One long-running container for everything. Claude Desktop starts the MCP server in it with
+    # `docker exec -i coach coach mcp`; the sync runs in it with `docker exec coach coach sync-activities ...`
+    # (by hand, or from a scheduler such as a systemd timer on the server).
+    container_name: coach
     restart: unless-stopped
     init: true               # so `docker stop` is immediate (a PID-1 process ignores SIGTERM)
     environment:
@@ -12,34 +15,12 @@ services:
       TRILIUM_URL: ${TRILIUM_URL:-}
       FITNESS_ACTIVITIES_NOTE_ID: ${FITNESS_ACTIVITIES_NOTE_ID:-}
       FITNESS_PROFILE_NOTE_ID: ${FITNESS_PROFILE_NOTE_ID:-}
-    secrets:
-      - calendars
-      - trilium_token
-    # No ports are published: nothing in this container listens on the network.
-    read_only: true
-    tmpfs:
-      - /tmp
-    security_opt:
-      - no-new-privileges:true
-    cap_drop: [ALL]
-    mem_limit: 256m
-
-  # Syncs Garmin data into Trilium (see README: garmin-sync). Configure it in .env.
-  garmin-sync:
-    build: .
-    image: coach:latest
-    # A one-shot job: run it with `docker compose run --rm garmin-sync coach sync-activities ...`,
-    # by hand or from a scheduler (e.g. a systemd timer on the server). `up` doesn't start it.
-    profiles: ["jobs"]
-    command: ["coach", "sync-activities", "--pull-garmin", "--days", "3"]
-    environment:
-      TZ: ${TZ:-America/Los_Angeles}
-      TRILIUM_URL: ${TRILIUM_URL:-}
-      FITNESS_ACTIVITIES_NOTE_ID: ${FITNESS_ACTIVITIES_NOTE_ID:-}
       FITNESS_TEMPLATES_NOTE_ID: ${FITNESS_TEMPLATES_NOTE_ID:-}
     secrets:
+      - calendars
       - garmin_api_key
       - trilium_token
+    # No ports are published: nothing in this container listens on the network.
     read_only: true
     tmpfs:
       - /tmp

@@ -1,4 +1,4 @@
-"""Read-only access to the fitness data garmin-sync keeps in Trilium, for the coach's MCP tools.
+"""Read-only access to the fitness data the sync keeps in Trilium, for the coach's MCP tools.
 
 Day notes carry daily metrics as labels (#fitSteps, #garminSleepScore, ...), activity notes carry
 per-activity labels plus `garmin-activity.json` (Garmin's summary and the analysis of the original

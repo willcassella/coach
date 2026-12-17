@@ -1,4 +1,4 @@
-"""MCP server (stdio) for the coach: reads the fitness data garmin-sync keeps in Trilium, the athlete
+"""MCP server (stdio) for the coach: reads the fitness data the sync keeps in Trilium, the athlete
 profile note, and the user's calendars. Everything here is read-only."""
 
 from __future__ import annotations

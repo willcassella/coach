@@ -3,15 +3,16 @@
 A self-hosted AI fitness coach built on your own data:
 
 ```text
-Garmin Connect ──(official Personal API)──▶ garmin-sync ──ETAPI──▶ Trilium   (one note per day / activity)
+Garmin Connect ──(official Personal API)──▶ coach sync  ──ETAPI──▶ Trilium   (one note per day / activity)
                                                                       │ ETAPI, read-only
 Google Calendar ──(secret iCal addresses, read-only)──▶ coach (MCP) ◀─┘ + your athlete-profile note
                                                            ▲
                                                     Claude Desktop / a local model
 ```
 
-- **`garmin-sync`** pulls from Garmin's official Personal API with a key you create, and keeps day and activity notes in Trilium up to date. It is the only part that talks to Garmin.
-- **`coach`** is an MCP server that the model calls. It reads those notes, your profile note and your calendars, and never writes.
+- **`coach sync-activities`** pulls from Garmin's official Personal API with a key you create, and keeps day and activity notes in Trilium up to date. It is the only part that talks to Garmin or writes to Trilium.
+- **`coach mcp`** is the MCP server that the model calls. It reads those notes, your profile note and your calendars, and never writes. Its tools have no way to reach Garmin or to change notes.
+- **One container.** Both run in the long-lived `coach` container with `docker exec`: Claude Desktop starts the MCP server there, and you (or a timer) start the sync there.
 - **Your data stays with you.** Everything lives in your Trilium. The model only sees what its tool calls return during a conversation.
 - **Locked-down containers.** One small `python:3.13-alpine` image runs as a non-root user, on a read-only filesystem, with no published ports.
 
@@ -27,7 +28,7 @@ pbpaste > secrets/garmin_api_key && chmod 600 secrets/garmin_api_key
 
 ### 2. Trilium
 Your Fitness calendar is a Calendar collection with two child notes:
-- **Activities** (`FITNESS_ACTIVITIES_NOTE_ID`): garmin-sync builds the year/month/day tree here.
+- **Activities** (`FITNESS_ACTIVITIES_NOTE_ID`): the sync builds the year/month/day tree here.
 - **Templates** (`FITNESS_TEMPLATES_NOTE_ID`): day and activity templates (see below).
 
 Plus an **athlete profile** note anywhere (`FITNESS_PROFILE_NOTE_ID`) holding your preferences, nutrition and health notes.
@@ -45,10 +46,10 @@ See [Calendars](#calendars). `secrets/calendars` must exist, but it can contain 
 
 ### 4. Build, start and sync
 ```bash
-docker compose up -d --build                                                       # starts the coach
-docker compose run --rm garmin-sync coach sync-check                               # verify config (no writes)
-docker compose run --rm garmin-sync coach sync-activities --pull-garmin --days 7   # first sync
-docker exec coach coach profile                                                    # what the coach sees as your profile
+docker compose up -d --build                                          # starts the coach
+docker exec coach coach sync-check                                    # verify config (no writes)
+docker exec coach coach sync-activities --pull-garmin --days 7        # first sync
+docker exec coach coach profile                                       # what the coach sees as your profile
 ```
 
 ### 5. Connect Claude Desktop
@@ -67,9 +68,9 @@ Open Claude Desktop → **Settings → Developer → Edit Config**, add the foll
 
 Use the path that `which docker` prints, since Claude Desktop doesn't use your shell's PATH. Each conversation starts its own MCP server process inside the running `coach` container.
 
-## garmin-sync: Garmin → Trilium
+## Syncing Garmin → Trilium
 
-`garmin-sync` writes your Garmin data into Trilium as a journal-style tree under your Activities note (`FITNESS_ACTIVITIES_NOTE_ID`):
+`coach sync-activities` writes your Garmin data into Trilium as a journal-style tree under your Activities note (`FITNESS_ACTIVITIES_NOTE_ID`):
 
 ```text
 Activities
@@ -121,15 +122,15 @@ Activities
 3. Build and check. `sync-check` only reads, it never writes:
 
    ```bash
-   docker compose build
-   docker compose run --rm garmin-sync coach sync-check
+   docker compose up -d --build
+   docker exec coach coach sync-check
    ```
 
    Make sure the Activities title is the one you expect, and that each template shows `"has_notes_heading": true`. `recent_activity_types_last_30_days` lists every Garmin type you've recorded recently and the template it will use. Anything marked `NO TEMPLATE` needs a `#fitTemplateFor` label somewhere, or a `default` template.
 4. Sync the last week and review it in Trilium:
-   `docker compose run --rm garmin-sync coach sync-activities --pull-garmin --days 7`
+   `docker exec coach coach sync-activities --pull-garmin --days 7`
 
-`garmin-sync` is a one-shot job (it's in the `jobs` Compose profile, so `docker compose up` doesn't start it). Run it by hand, or on a schedule (see [Running on a server](#running-on-a-server)).
+Each sync runs once and exits; the `coach` container must be up (`docker compose up -d`). Run it by hand, or on a schedule (see [Running on a server](#running-on-a-server)).
 
 ### Two kinds of sync
 
@@ -152,7 +153,7 @@ The report printed at the end includes `garmin_requests`, the number of requests
 
 New day notes resolve their year and month folders at the moment they're created, and create any that are missing. An activity resolves its day note the same way. If the day note is missing, it's created and a warning is reported.
 
-**Backfilling more history:** `docker compose run --rm garmin-sync coach sync-activities --pull-garmin --start 2025-01-01 --end 2025-12-31`. You can safely re-run a range that's already been synced. A year makes roughly 450 Garmin requests (one per day, a few range requests, and one file per new activity), spaced about 0.7 s apart, so it takes around 5–10 minutes plus the Trilium writes. Don't edit the Activities tree while a sync is running.
+**Backfilling more history:** `docker exec coach coach sync-activities --pull-garmin --start 2025-01-01 --end 2025-12-31`. You can safely re-run a range that's already been synced. A year makes roughly 450 Garmin requests (one per day, a few range requests, and one file per new activity), spaced about 0.7 s apart, so it takes around 5–10 minutes plus the Trilium writes. Don't edit the Activities tree while a sync is running.
 
 **Moving to the real Activities note:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ACTIVITIES_NOTE_ID` in `.env` and run a `--pull-garmin` sync.
 
@@ -221,7 +222,7 @@ The coach is a standard MCP server over stdio, so any MCP-capable client can lau
 
 ## Running on a server
 
-- **Schedule `garmin-sync` with a systemd timer (or cron).** Have it run `docker compose -f /path/to/compose.yaml run --rm garmin-sync coach sync-activities --pull-garmin --days 3` every hour or so, and perhaps `--days 30` once a night. A timer with `Persistent=true` catches up on runs missed while the server was off, and failures show up in the journal.
+- **Schedule the sync with a systemd timer (or cron).** Have it run `docker exec coach coach sync-activities --pull-garmin --days 3` every hour or so, and perhaps `--days 30` once a night. A timer with `Persistent=true` catches up on runs missed while the server was off, and failures show up in the journal.
 - **Point `TRILIUM_URL` at Trilium directly.** If Trilium runs in Docker on the same host, put both on a shared Docker network and use e.g. `http://trilium:8080`.
 - **Connect Claude Desktop over SSH.** In the Claude Desktop config, use `"command": "/usr/bin/ssh", "args": ["-T", "you@server", "docker", "exec", "-i", "coach", "coach", "mcp"]`. This needs key-based SSH without a password prompt, and a host key you've already accepted.
 
@@ -241,7 +242,7 @@ The coach is a standard MCP server over stdio, so any MCP-capable client can lau
 
 The tests run without network access, using fake Garmin and Trilium servers and synthetic FIT/TCX/GPX files. Install the dependencies with `pip install .` (Python 3.10+).
 
-- `python -m tests.test_sync`: garmin-sync end to end. Covers the tree layout, labels, attachments and their links, preserving your Notes section, skipping unchanged notes, duplicates, deleted folders, partial Garmin failures, template matching, render vs. pull mode, the write guard and Markdown templates.
+- `python -m tests.test_sync`: the sync end to end. Covers the tree layout, labels, attachments and their links, preserving your Notes section, skipping unchanged notes, duplicates, deleted folders, partial Garmin failures, template matching, render vs. pull mode, the write guard and Markdown templates.
 - `python -m tests.test_sync_import`: imported history. Empty days and months are skipped, and TCX/GPX originals are handled.
 - `python -m tests.test_coach`: every coach tool against data written by the sync, and that the coach never writes.
 - `python -m tests.test_calendars` / `python -m tests.test_profile`: calendar parsing, and loading the profile over ETAPI.

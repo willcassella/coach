@@ -1,4 +1,4 @@
-"""In-memory fake of the parts of Trilium's ETAPI that garmin-sync uses."""
+"""In-memory fake of the parts of Trilium's ETAPI that the sync uses."""
 
 from __future__ import annotations
 

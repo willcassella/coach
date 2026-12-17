@@ -1,4 +1,4 @@
-"""garmin-sync end to end: fake Garmin + fake Trilium.  Run: python -m tests.test_sync"""
+"""The Garmin → Trilium sync end to end: fake Garmin + fake Trilium.  Run: python -m tests.test_sync"""
 
 from __future__ import annotations
 

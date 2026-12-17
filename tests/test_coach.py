@@ -1,4 +1,4 @@
-"""Coach MCP tools reading the data garmin-sync wrote to (fake) Trilium.  Run: python -m tests.test_coach"""
+"""Coach MCP tools reading the data the sync wrote to (fake) Trilium.  Run: python -m tests.test_coach"""
 
 from __future__ import annotations
 
