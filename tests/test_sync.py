@@ -1,4 +1,4 @@
-"""garmin-sync end to end: fake Garmin + fake Trilium.  Run: python -m tests.test_publish"""
+"""garmin-sync end to end: fake Garmin + fake Trilium.  Run: python -m tests.test_sync"""
 
 from __future__ import annotations
 
@@ -76,9 +76,8 @@ def settings(tmp: Path, garmin_url: str, tri_url: str, root: str, template: str 
     (tmp / "gkey").write_text(tg.KEY)
     (tmp / "ttoken").write_text(ft.TOKEN + "\n")
     return Settings(api_key_file=tmp / "gkey", base_url=garmin_url, request_delay=0,
-                    trilium_url=tri_url, trilium_sync_token_file=tmp / "ttoken", activities_id=root,
-                    templates_id=activity_templates, display_units="imperial",
-                    sync_initial_days=7, sync_resync_days=3)
+                    trilium_url=tri_url, trilium_token_file=tmp / "ttoken", activities_id=root,
+                    templates_id=activity_templates)
 
 
 def build_world(template_type="text"):
@@ -118,13 +117,13 @@ def build_world(template_type="text"):
 
 
 def P_load(nid):
-    from coach.publish import Template
-    from coach.render import Format
+    from coach.trilium.templates import Template
+    from coach.trilium.render import Format
     return Template(nid, Format(), "<h2>Notes</h2>", nid)
 
 
 def L(store, n, name):
-    from coach.publish import tname
+    from coach.trilium.labels import tname
     return store.label(n, tname(name))
 
 
@@ -138,7 +137,7 @@ def main():
     gsrv = ThreadingHTTPServer(("127.0.0.1", 0), Garmin)
     threading.Thread(target=gsrv.serve_forever, daemon=True).start()
     gurl = f"http://127.0.0.1:{gsrv.server_address[1]}"
-    from coach.publish import check, sync_activities
+    from coach.sync import check, sync_activities
     publish_once = lambda *a, **k: sync_activities(*a, pull_garmin=True, **k)
     from coach.trilium import ScopeError, Trilium
 
@@ -178,9 +177,9 @@ def main():
     assert store.notes[run["parentNoteIds"][0]]["title"].endswith(
         datetime.fromisoformat(store.label(run, "startDate")).strftime("%A"))
     assert store.label(run, "startTime") == "07:00" and store.label(run, "endTime") == "07:45"
-    assert L(store, run, "zone2Min") and L(store, run, "hrDecouplingPct") and L(store, run, "avgPaceMinPerMi")
+    assert L(store, run, "zone2Min") and L(store, run, "hrDecouplingPct") and L(store, run, "avgPaceMinPerKm")
     assert store.label(run, "garminActivityId") and store.label(run, "garminTrainingLoad") == "95"
-    assert store.label(run, "fitActivityType") == "running" and store.label(run, "fitDistanceMi") and store.label(run, "fitAvgHr")
+    assert store.label(run, "fitActivityType") == "running" and store.label(run, "fitDistanceKm") and store.label(run, "fitAvgHr")
     # template selection
     trail = next(a for a in acts if L(store, a, "activityType") == "trail_running")
     walk = next(a for a in acts if L(store, a, "activityType") == "walking")
@@ -198,7 +197,7 @@ def main():
     fit_att = next(a for t, a in atts.items() if t.endswith(".fit"))
     assert fit_att["content"] == FIT_BYTES[L(store, run, "activityId")], "FIT attachment must be the original bytes"
     assert fit_att["mime"] == "application/vnd.ant.fit" and "garmin-activity.json" in atts
-    assert "Splits (mi)" in run["content"] and "Heart rate zones" in run["content"]
+    assert "Splits (km)" in run["content"] and "Heart rate zones" in run["content"]
     assert f'href="https://connect.garmin.com/modern/activity/{store.label(run, "garminActivityId")}"' in run["content"]
     # Every attachment the sync manages is linked from the generated section (else Trilium erases it).
     for note in (run, d0, strength):
@@ -207,7 +206,7 @@ def main():
                 (note["title"], att["title"])
     # FIT positions are semicircles: 452000000 * 180 / 2**31 = 37.886202 (fake Garmin summary has no coordinates)
     assert store.label(run, "fitStartLoc") == "37.886202,-122.375786", store.label(run, "fitStartLoc")
-    assert "Bench Press" in strength["content"] and "132 lb" in strength["content"]
+    assert "Bench Press" in strength["content"] and "60.0 kg" in strength["content"]
     # journal untouched
     assert store.notes["jday"]["content"] == "<p>private journal</p>" and not any("jday" in w or "journal" in w for w in store.writes)
 
@@ -225,7 +224,7 @@ def main():
     assert not any("didn't exist" in w for w in r1["warnings"]), "activity days get day notes in the day phase"
 
     # ------------------------------------------------------------ render mode (no --pull-garmin)
-    import coach.publish as P
+    import coach.trilium.labels as P
     old_rv, P.RENDER_VERSION = P.RENDER_VERSION, "render-test"
     rr = sync_activities(s, days=7)
     P.RENDER_VERSION = old_rv
@@ -237,6 +236,41 @@ def main():
         "<p>Felt great after mile 2.</p>"), "user notes survive a re-render"
     assert REL(trail) == ["t_run"], "parent-type template matching still works in render mode"
     assert rr["on_garmin_not_in_trilium"] == [], rr["on_garmin_not_in_trilium"]
+    assert all(store.label(n, "garminRenderStamp") for n in days + acts), "every note is stamped"
+    # Back on the real render version, the stamps no longer match -> one more re-render stamps them...
+    assert len(sync_activities(s, days=7)["updated"]) == len(days) + len(acts)
+    # ...after which every note is skipped without reading any stored data.
+    reads, writes = store.attachment_reads, len(store.writes)
+    rr2 = sync_activities(s, days=7)
+    assert not rr2["updated"] and rr2["unchanged"] == len(days) + len(acts), rr2
+    assert store.attachment_reads == reads and len(store.writes) == writes, "stamped notes are skipped cheaply"
+    # --force re-reads everything but, with nothing changed, still writes nothing.
+    rf = sync_activities(s, days=7, force=True)
+    assert store.attachment_reads > reads and not rf["updated"] and len(store.writes) == writes, rf
+
+    # ------------------------------------------------------------ --force: deep comparison
+    # (a) someone edited the generated part of a note; its labels are intact, so shortcuts skip it...
+    gen, notes_part = run["content"].split("<h2>Notes</h2>", 1)
+    run["content"] = gen.replace("Heart rate zones", "Heart rate zonez") + "<h2>Notes</h2>" + notes_part
+    sync_activities(s, days=7)
+    publish_once(s, days=7)
+    assert "zonez" in run["content"], "plain render and pull trust the hashes"
+    # ...--force re-renders and compares the actual content, restoring it (user notes untouched).
+    rfa = sync_activities(s, days=7, force=True)
+    assert "zonez" not in run["content"] and run["content"].endswith("<p>Felt great after mile 2.</p>")
+    assert rfa["updated"] == [f"activity {run['title']}"], rfa["updated"]
+    # (b) a corrupted original file: --pull-garmin --force re-downloads it and replaces it.
+    fit_att = next(a for a in store.attachments.values() if a["ownerId"] == run["noteId"] and a["title"].endswith(".fit"))
+    fit_att["content"] = b"corrupted"
+    rpf = publish_once(s, days=7, force=True)
+    assert fit_att["content"] == FIT_BYTES[store.label(run, "garminActivityId")], "fresh file replaced the bad one"
+    assert "Splits (km)" in run["content"] and not rpf["errors"], rpf
+    # (c) nothing differs: pull + force downloads every file again but writes nothing.
+    writes = len(store.writes)
+    rpf2 = publish_once(s, days=7, force=True)
+    assert not rpf2["updated"] and not rpf2["created"] and len(store.writes) == writes, \
+        (rpf2["updated"], store.writes[writes:])
+    assert rpf2["garmin_requests"] > rpf["garmin_requests"] - 5 and rpf2["unchanged"] > 0
     # an activity missing from Trilium is reported (not created) by render mode, created by pull mode
     walk_parent = walk["parentNoteIds"][0]
     store.notes[walk_parent]["childNoteIds"].remove(walk["noteId"])
@@ -249,7 +283,8 @@ def main():
     walk["content"] += ""  # (re-bound for later assertions)
 
     # ------------------------------------------------------------ activity whose day note vanished: warn + create
-    from coach.publish import make_publisher, fetch_activities
+    from coach.sync import make_publisher
+    from coach.garmin import fetch_activities
     pub = make_publisher(s)
     a_str = next(a for a in fetch_activities(pub.garmin, today - timedelta(days=6), today)
                  if a["activityType"]["typeKey"] == "strength_training")
@@ -309,7 +344,7 @@ def main():
     store.notes["t_run2"]["parentNoteIds"] = ["root"]
 
     # ------------------------------------------------------------ no 'default' template -> no template
-    from coach.publish import Templates
+    from coach.trilium.templates import Templates
     from coach.trilium import Trilium as _T
     store.notes["act_tpls"]["childNoteIds"].remove("t_def")
     store.notes["t_def"]["parentNoteIds"] = ["root"]
@@ -330,9 +365,26 @@ def main():
     assert rep["day_template"]["title"] == "Fitness template", rep["day_template"]
     print("check sample:", json.dumps(rep["existing_notes_sample"])[:300])
 
-    # ------------------------------------------------------------ resume mode (no --days)
-    r6 = publish_once(s)
-    assert r6["start"] == (today - timedelta(days=3)).isoformat(), r6["start"]
+    # ------------------------------------------------------------ labels from older versions are removed
+    run["attributes"].append({"attributeId": "legacy1", "noteId": run["noteId"], "type": "label",
+                              "name": "fitDistanceMi", "value": "4.97", "isInheritable": False})
+    sync_activities(s, days=7, force=True)
+    assert not store.label(run, "fitDistanceMi"), "retired imperial label removed"
+    assert not any(store.label(n, "fitWeightLb") for n in store.notes.values())
+
+    # ------------------------------------------------------------ a range is required; --force is render-only
+    for bad in (dict(), dict(start=today, end=today - timedelta(days=1))):
+        try:
+            sync_activities(s, **bad)
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
+
+    # ------------------------------------------------------------ pull mode puts hand-edited summary labels back
+    dist = next(x for x in run["attributes"] if x["name"] == "fitDistanceKm")
+    real, dist["value"] = dist["value"], "99"
+    publish_once(s, days=7)
+    assert store.label(run, "fitDistanceKm") == real, "hand-edited label restored by --pull-garmin"
 
     # ------------------------------------------------------------ never duplicate an existing activity
     def count(aid):
@@ -411,7 +463,7 @@ def main():
         print("--- sample markdown activity note ---\n" + md_run["content"][:1200])
     tsrv2.shutdown()
     gsrv.shutdown()
-    print("\nPUBLISH CHECKS PASSED")
+    print("\nSYNC CHECKS PASSED")
 
 
 if __name__ == "__main__":

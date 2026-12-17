@@ -22,7 +22,8 @@ class Store:
         self.attachments: dict[str, dict] = {}
         self.content_puts: dict[str, int] = {}
         self.writes: list[str] = []
-        self.ghosts: set[str] = set()  # deleted notes that search still returns (stale index)
+        self.ghosts: set[str] = set()
+        self.attachment_reads = 0  # deleted notes that search still returns (stale index)
         self.add("root", "root", None)
 
     def add(self, note_id, title, parent, content="", ntype="text", mime="text/html", attrs=()):
@@ -125,6 +126,7 @@ def make_handler(store: Store):
                 return self._send(200, store.public(n))
             m = re.fullmatch(r"/etapi/attachments/(\w+)/content", p)
             if m and m.group(1) in store.attachments:
+                store.attachment_reads += 1
                 return self._send(200, store.attachments[m.group(1)]["content"], "application/octet-stream")
             self._send(404, {"message": "not found"})
 

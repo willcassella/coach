@@ -1,4 +1,4 @@
-"""Athlete profile over ETAPI against the fake Trilium.  Run: python -m tests.test_profile_source"""
+"""Athlete profile over ETAPI against the fake Trilium.  Run: python -m tests.test_profile"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from coach.config import Settings
-from coach.profile_source import load_profile
+from coach.trilium.profile import load_profile
 from tests import fake_trilium as ft
 
 MD = "# Athlete profile\n\n## Preferences\n- Units: imperial\n"
@@ -25,7 +25,7 @@ def main():
     (tmp / "bad").write_text("not-the-token")
 
     def load(note_id, token="good", trilium=url):
-        return load_profile(Settings(trilium_url=trilium, trilium_coach_token_file=tmp / token,
+        return load_profile(Settings(trilium_url=trilium, trilium_token_file=tmp / token,
                                      profile_note_id=note_id))
 
     r = load("p_md")

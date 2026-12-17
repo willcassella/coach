@@ -24,22 +24,19 @@ class Settings:
 
     # --- Trilium ------------------------------------------------------------------
     trilium_url: str = os.environ.get("TRILIUM_URL", "").rstrip("/")
-    trilium_sync_token_file: Path = Path(os.environ.get("TRILIUM_SYNC_TOKEN_FILE", "/run/secrets/trilium_sync_token"))
-    trilium_coach_token_file: Path = Path(os.environ.get("TRILIUM_COACH_TOKEN_FILE", "/run/secrets/trilium_coach_token"))
+    trilium_token_file: Path = Path(os.environ.get("TRILIUM_TOKEN_FILE", "/run/secrets/trilium_token"))
     profile_note_id: str = os.environ.get("FITNESS_PROFILE_NOTE_ID", "").strip()
     activities_id: str = os.environ.get("FITNESS_ACTIVITIES_NOTE_ID", "").strip()
     # Folder of templates, matched by #fitTemplateFor=day | <Garmin activity type> | default.
     templates_id: str = os.environ.get("FITNESS_TEMPLATES_NOTE_ID", "").strip()
-    display_units: str = os.environ.get("DISPLAY_UNITS", "imperial").strip().lower()
-    sync_resync_days: int = _int("SYNC_RESYNC_DAYS", 3)
-    sync_initial_days: int = _int("SYNC_INITIAL_DAYS", 7)
 
-    def trilium_token(self, path: Path) -> str:
+    def trilium_token(self) -> str:
         if not self.trilium_url:
             raise RuntimeError("TRILIUM_URL is not set (see .env).")
+        path = self.trilium_token_file
         if path.is_file() and path.read_text().strip():
             return path.read_text().strip()
-        raise RuntimeError(f"No Trilium ETAPI token in {path} (see README: garmin-sync).")
+        raise RuntimeError(f"No Trilium ETAPI token in {path} (see README: Setup).")
 
     def api_key(self) -> str:
         """Read the Personal API key. A file (Docker secret) is preferred over an env var."""

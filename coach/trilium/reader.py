@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import json
 import statistics
-from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from .extract import chunks
-from .profile_source import html_to_text
-from .publish import ACTIVITY_LABELS, DAY_LABELS, GARMIN_ACTIVITY_URL, tname
-from .render import Format, NOTES_HEADING
-from .trilium import Trilium, labels as note_labels
+from ..extract import chunks
+from .client import Trilium, labels as note_labels
+from .content import GARMIN_ACTIVITY_URL
+from .labels import ACTIVITY_LABELS, DAY_LABELS, tname
+from .profile import html_to_text
+from .render import NOTES_HEADING, Format
 
-KG_TO_LB = 2.20462
 DAY_REV = {tname(n): n for n in DAY_LABELS}
 ACT_REV = {tname(n): n for n in ACTIVITY_LABELS}
 HIDDEN = {"syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
@@ -107,8 +106,9 @@ class FitData:
         if (e - s).days > 120:
             raise ValueError("Range too long - ask for 120 days or fewer, or use get_weekly_training.")
         return {"start": s.isoformat(), "end": e.isoformat(), "days": self.day_rows(s, e),
-                "notes": "Days without any recorded data have no note and are omitted. hrvLastNight is in ms; "
-                         "intensityMinutes counts vigorous minutes double; sleep values are hours."}
+                "notes": "Days without any recorded data have no note and are omitted. All values are metric "
+                         "(kg, km, ml); hrvLastNight is in ms; intensityMinutes counts vigorous minutes double; "
+                         "sleep values are hours."}
 
     def day_detail(self, day: str) -> dict:
         note = self._one(tname("day"), day)
@@ -142,7 +142,7 @@ class FitData:
             if (stored.get("summary") or {}).get("description"):
                 out["description"] = stored["summary"]["description"]
         out["user_notes"] = self.user_notes(note)
-        out["units"] = "splits/laps: distance_m metres, seconds; sets: weight_kg"
+        out["units"] = "all metric: splits are per km; distance_m in metres, seconds, weight_kg"
         return out
 
     def weekly_training(self, weeks: int) -> dict:
@@ -175,7 +175,7 @@ class FitData:
                 b["_days"].append(r)
         for b in buckets.values():
             ds = b.pop("_days")
-            b.update(minutes=round(b["minutes"], 1), km=round(b["km"], 2), mi=round(b["km"] * 0.621371, 2),
+            b.update(minutes=round(b["minutes"], 1), km=round(b["km"], 2),
                      training_load=round(b["training_load"]), avg_steps=_mean([d.get("steps") for d in ds]),
                      avg_resting_hr=_mean([d.get("restingHr") for d in ds]),
                      avg_sleep_hours=_mean([d.get("sleepHours") for d in ds]),
@@ -191,7 +191,7 @@ class FitData:
         series = []
         for i, (d, w) in enumerate(pts):
             window = [v for dd, v in pts[: i + 1] if (d - dd).days < 7]
-            series.append({"date": d.isoformat(), "kg": w, "lb": round(w * KG_TO_LB, 1),
+            series.append({"date": d.isoformat(), "kg": w,
                            "avg7_kg": round(statistics.fmean(window), 2)})
         last28 = [(d, w) for d, w in pts if (pts[-1][0] - d).days < 28]
         slope = None
@@ -203,10 +203,9 @@ class FitData:
             if den:
                 slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den * 7
         return {"start": s.isoformat(), "end": e.isoformat(), "weigh_ins": len(pts),
-                "latest_kg": pts[-1][1], "latest_lb": round(pts[-1][1] * KG_TO_LB, 1),
+                "latest_kg": pts[-1][1],
                 "change_kg_over_range": round(pts[-1][1] - pts[0][1], 2),
                 "trend_last_28d_kg_per_week": round(slope, 2) if slope is not None else None,
-                "trend_last_28d_lb_per_week": round(slope * KG_TO_LB, 2) if slope is not None else None,
                 "series": series[-120:]}
 
     def recovery_status(self) -> dict:
@@ -240,8 +239,7 @@ class FitData:
                 "intensity_minutes_total": sum(r.get("intensityMinutes") or 0 for r in week),
                 "activities": list(reversed(self.activity_rows(today - timedelta(days=6), today))),
             },
-            "weight": {k: wt.get(k) for k in ("latest_kg", "latest_lb", "trend_last_28d_kg_per_week",
-                                              "trend_last_28d_lb_per_week", "weigh_ins") if k in wt},
+            "weight": {k: wt.get(k) for k in ("latest_kg", "trend_last_28d_kg_per_week", "weigh_ins") if k in wt},
             "recovery": self.recovery_status()["metrics"],
             "data_through": self.latest_day(),
         }

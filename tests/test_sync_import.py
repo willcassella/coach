@@ -1,5 +1,5 @@
 """Imported pre-watch history: empty days and months are skipped, TCX/GPX originals are handled.
-Run: python -m tests.test_publish_import"""
+Run: python -m tests.test_sync_import"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 
 from tests import fake_trilium as ft
 from tests import fake_garmin as tg
-from tests import test_publish as tp
+from tests import test_sync as tp
 from tests.tcx_factory import run_gpx, run_tcx, walk_gpx
 
 TCX_RUN = date(2020, 3, 5)
@@ -76,7 +76,7 @@ def main():
     tmp = Path(tempfile.mkdtemp())
     s = tp.settings(tmp, f"http://127.0.0.1:{gsrv.server_address[1]}",
                     f"http://127.0.0.1:{tsrv.server_address[1]}", "fitness", None)
-    from coach.publish import sync_activities
+    from coach.sync import sync_activities
     publish_once = lambda *a, **k: sync_activities(*a, pull_garmin=True, **k)
 
     r = publish_once(s, date(2020, 3, 1), date(2020, 4, 30))
@@ -92,19 +92,19 @@ def main():
     run_atts = {a["title"]: a for a in store.attachments.values() if a["ownerId"] == run["noteId"]}
     tcx = run_atts[f"{TCX_RUN.toordinal()}.tcx"]
     assert tcx["mime"] == "application/vnd.garmin.tcx+xml" and b"TrainingCenterDatabase" in tcx["content"]
-    assert "Splits (mi)" in run["content"] and "Laps" in run["content"] and L(run, "fitHrDecouplingPct"), "TCX analysed"
+    assert "Splits (km)" in run["content"] and "Laps" in run["content"] and L(run, "fitHrDecouplingPct"), "TCX analysed"
     assert "Heart rate zones" not in run["content"] and not L(run, "fitZone3Min"), "no zones unless the file has them"
     assert f"attachmentId={tcx['attachmentId']}" in run["content"], "TCX attachment linked"
     walk_atts = [a["title"] for a in store.attachments.values() if a["ownerId"] == walk["noteId"]]
     assert f"{GPX_WALK.toordinal()}.gpx" in walk_atts
-    assert "Splits (mi)" in walk["content"] and "Heart rate zones" not in walk["content"], "GPX analysed, no zones"
+    assert "Splits (km)" in walk["content"] and "Heart rate zones" not in walk["content"], "GPX analysed, no zones"
     assert L(walk, "fitStartLoc") == "45.500000,-122.600000" and L(walk, "fitEndLoc").startswith("45.562"), \
         (L(walk, "fitStartLoc"), L(walk, "fitEndLoc"))
     assert L(run, "fitStartLoc") == "45.500000,-122.600000", "TCX start position"
     assert "45.500000,-122.600000" in run["content"], "location shown in the summary"
 
     # A degenerate GPX (one point, no HR) must not break publishing.
-    from coach import fitparse
+    from coach import activity_files as fitparse
     tiny = fitparse.analyse(walk_gpx(datetime(2020, 1, 1, tzinfo=timezone.utc)), "gpx")
     assert tiny["start_position"] == [45.5, -122.6] and tiny["splits"] == [], tiny
 

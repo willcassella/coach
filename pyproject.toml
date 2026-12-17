@@ -17,5 +17,5 @@ coach = "coach.__main__:main"
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["coach"]
+[tool.setuptools.packages.find]
+include = ["coach*"]

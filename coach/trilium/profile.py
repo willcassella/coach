@@ -10,8 +10,8 @@ import logging
 import re
 from html.parser import HTMLParser
 
-from .config import Settings
-from .trilium import Trilium, TriliumError
+from ..config import Settings
+from .client import Trilium, TriliumError
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ def load_profile(settings: Settings) -> dict:
                 "warning": "No athlete profile configured (FITNESS_PROFILE_NOTE_ID). "
                            "Ask the user about their goals, diet and injuries."}
     try:
-        tri = Trilium(settings.trilium_url, settings.trilium_token(settings.trilium_coach_token_file),
+        tri = Trilium(settings.trilium_url, settings.trilium_token(),
                       note_id, read_only=True)
         note = tri.note(note_id)
         content = tri.content(note_id)

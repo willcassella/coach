@@ -20,8 +20,11 @@ def main() -> None:
     sa.add_argument("--pull-garmin", action="store_true",
                     help="Fetch data from Garmin and create/update notes. Without it, existing notes are "
                          "re-rendered from the data stored on them.")
-    sa.add_argument("--days", type=int, help="The last N days (default: from the newest day note)")
-    sa.add_argument("--start", help="First date (YYYY-MM-DD)")
+    sa.add_argument("--force", action="store_true",
+                    help="Skip no shortcuts: re-analyse files, re-render and compare every note in depth "
+                         "(only real differences are written); with --pull-garmin, re-download files too")
+    sa.add_argument("--days", type=int, help="The last N days, ending today or at --end")
+    sa.add_argument("--start", help="First date (YYYY-MM-DD); give --start or --days")
     sa.add_argument("--end", help="Last date (YYYY-MM-DD, default today)")
     sub.add_parser("sync-check", help="Check Trilium + Garmin credentials and the configured notes (no writes)")
     sub.add_parser("profile", help="Print the athlete profile as the coach will see it")
@@ -29,16 +32,19 @@ def main() -> None:
     args = p.parse_args()
 
     if args.cmd == "sync-activities":
+        if not (args.days or args.start):
+            sa.error("give a range: --days N or --start YYYY-MM-DD")
         from datetime import date
-        from .publish import sync_activities
+        from .sync import sync_activities
         print(json.dumps(sync_activities(settings, start=date.fromisoformat(args.start) if args.start else None,
                                          end=date.fromisoformat(args.end) if args.end else None,
-                                         days=args.days, pull_garmin=args.pull_garmin), indent=2))
+                                         days=args.days, pull_garmin=args.pull_garmin, force=args.force),
+                         indent=2))
     elif args.cmd == "sync-check":
-        from .publish import check
+        from .sync import check
         print(json.dumps(check(settings), indent=2))
     elif args.cmd == "profile":
-        from .profile_source import load_profile
+        from .trilium.profile import load_profile
         res = load_profile(settings)
         print(f"source: {res['source']} ({res.get('title')})", file=sys.stderr)
         if res.get("warning"):

@@ -14,7 +14,7 @@ services:
       FITNESS_PROFILE_NOTE_ID: ${FITNESS_PROFILE_NOTE_ID:-}
     secrets:
       - calendars
-      - trilium_coach_token
+      - trilium_token
     # No ports are published: nothing in this container listens on the network.
     read_only: true
     tmpfs:
@@ -31,18 +31,15 @@ services:
     # A one-shot job: run it with `docker compose run --rm garmin-sync coach sync-activities ...`,
     # by hand or from a scheduler (e.g. a systemd timer on the server). `up` doesn't start it.
     profiles: ["jobs"]
-    command: ["coach", "sync-activities", "--pull-garmin"]
+    command: ["coach", "sync-activities", "--pull-garmin", "--days", "3"]
     environment:
       TZ: ${TZ:-America/Los_Angeles}
       TRILIUM_URL: ${TRILIUM_URL:-}
       FITNESS_ACTIVITIES_NOTE_ID: ${FITNESS_ACTIVITIES_NOTE_ID:-}
       FITNESS_TEMPLATES_NOTE_ID: ${FITNESS_TEMPLATES_NOTE_ID:-}
-      DISPLAY_UNITS: ${DISPLAY_UNITS:-imperial}
-      SYNC_INITIAL_DAYS: ${SYNC_INITIAL_DAYS:-7}
-      SYNC_RESYNC_DAYS: ${SYNC_RESYNC_DAYS:-3}
     secrets:
       - garmin_api_key
-      - trilium_sync_token
+      - trilium_token
     read_only: true
     tmpfs:
       - /tmp
@@ -52,12 +49,10 @@ services:
     mem_limit: 256m
 
 secrets:
-  trilium_sync_token:
-    file: ./secrets/trilium_sync_token   # ETAPI token used only by garmin-sync
+  trilium_token:
+    file: ./secrets/trilium_token        # Trilium ETAPI token
   garmin_api_key:
     file: ./secrets/garmin_api_key
-  trilium_coach_token:
-    file: ./secrets/trilium_coach_token  # ETAPI token used (read-only) by the coach
   calendars:
     file: ./secrets/calendars        # secret iCal addresses (see README: Calendars)
 

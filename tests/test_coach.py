@@ -12,7 +12,7 @@ from pathlib import Path
 
 from tests import fake_garmin as tg
 from tests import fake_trilium as ft
-from tests import test_publish as tp
+from tests import test_sync as tp
 
 
 def main():
@@ -25,7 +25,7 @@ def main():
     turl = f"http://127.0.0.1:{tsrv.server_address[1]}"
     tmp = Path(tempfile.mkdtemp())
     s = tp.settings(tmp, f"http://127.0.0.1:{gsrv.server_address[1]}", turl, "fitness", None)
-    from coach.publish import sync_activities
+    from coach.sync import sync_activities
     r = sync_activities(s, days=21, pull_garmin=True)
     assert not r["errors"], r["errors"]
     today = date.today()
@@ -42,9 +42,9 @@ def main():
     # Coach settings: read-only token file, Activities root, profile note, no calendars.
     from coach.config import Settings
     (tmp / "coach_token").write_text(ft.TOKEN)
-    cs = Settings(trilium_url=turl, trilium_coach_token_file=tmp / "coach_token", activities_id="fitness",
+    cs = Settings(trilium_url=turl, trilium_token_file=tmp / "coach_token", activities_id="fitness",
                   profile_note_id="profile", calendars_file=tmp / "no-calendars")
-    import coach.mcp_server as M
+    import coach.mcp_server.server as M
     M.settings = cs
     writes_before = len(store.writes)
 
@@ -66,7 +66,7 @@ def main():
         ov = await call("get_overview")
         lw = ov["last_7_days"]
         assert lw["avg_steps"] and lw["avg_resting_hr"] and lw["avg_sleep_hours"] and lw["activities"], lw
-        assert ov["weight"]["latest_lb"] and ov["weight"]["trend_last_28d_kg_per_week"] < 0, ov["weight"]
+        assert ov["weight"]["latest_kg"] and ov["weight"]["trend_last_28d_kg_per_week"] < 0, ov["weight"]
         assert ov["data_through"] == today.isoformat()
 
         dm = await call("get_daily_metrics", {"start_date": (today - timedelta(days=6)).isoformat()})
@@ -82,7 +82,7 @@ def main():
         assert acts["count"] >= 3 and acts["activities"][0]["garmin_url"].startswith("https://connect.garmin.com/")
         a0 = acts["activities"][0]
         assert a0["startDate"] >= acts["activities"][-1]["startDate"], "newest first"
-        assert a0["distanceMi"] and a0["avgHr"] and "zone2Min" in a0
+        assert a0["distanceKm"] and a0["avgHr"] and "zone2Min" in a0
 
         det = await call("get_activity_detail", {"activity_id": L(run, "garminActivityId")})
         assert det["splits"] and det["laps"] and det["hr_zones"], det.keys()

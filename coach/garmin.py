@@ -13,7 +13,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import date, timedelta
 from typing import Any
+
+from .extract import as_list as _as_list, chunks as _chunks, date_of as _date_of, days as _days
 
 log = logging.getLogger(__name__)
 
@@ -176,3 +179,54 @@ def _retry_after(err: urllib.error.HTTPError, body: str, default: float) -> floa
     except Exception:
         pass
     return default
+
+
+def fetch_days(api: GarminPersonalApi, start: date, end: date) -> tuple[dict[str, dict], list[str]]:
+    """Per-day raw Garmin payloads, plus a list of requests that failed."""
+    days: dict[str, dict] = {d.isoformat(): {} for d in _days(start, end)}
+    failures: list[str] = []
+
+    def put(kind: str, d: str | None, payload: Any) -> None:
+        if d in days and payload:
+            days[d][kind] = payload
+
+    def safe(fn):
+        try:
+            fn()
+        except GarminApiError as e:
+            log.warning("Garmin: %s", e)
+            failures.append(str(e)[:200])
+
+    for s, e in _chunks(start, end, 28):
+        S, E = s.isoformat(), e.isoformat()
+        safe(lambda: [put("sleep", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
+            "/sleep-service/sleep/dailySleepSummariesByDate", {"startDate": S, "endDate": E}), "dailySleepDTOs")])
+        safe(lambda: [put("hrv", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
+            f"/hrv-service/hrv/daily/{S}/{E}"), "hrvSummaries")])
+        safe(lambda: [put("weight", _date_of(i, ("summaryDate", "calendarDate", "date")), i) for i in _as_list(
+            api.request(f"/weight-service/weight/range/{S}/{E}", {"includeAll": "true"}), "dailyWeightSummaries")])
+        safe(lambda: [put("vo2max", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
+            f"/metrics-service/metrics/maxmet/daily/{S}/{E}"))])
+        safe(lambda: [put("hydration", _date_of(i, ("calendarDate", "date")), i) for i in _as_list(api.request(
+            f"/usersummary-service/stats/hydration/daily/{S}/{E}"), "values", "data")])
+    # One request per day: the daily summary also carries resting/min/max HR. Fitness age only changes
+    # slowly and Garmin reports it whether or not anything was recorded, so it's fetched for the last
+    # week only (i.e. by the scheduled sync), not for every day of a backfill.
+    recent = date.today() - timedelta(days=6)
+    for d in _days(start, end):
+        D = d.isoformat()
+        safe(lambda: put("summary", D, api.request("/usersummary-service/usersummary/daily", {"calendarDate": D})))
+        if d >= recent:
+            safe(lambda: put("fitness_age", D, api.request(f"/fitnessage-service/fitnessage/v2/{D}")))
+    return days, failures
+
+
+def fetch_activities(api: GarminPersonalApi, start: date, end: date) -> list[dict]:
+    out, offset = [], 0
+    while True:
+        page = _as_list(api.request("/activitylist-service/activities/search/activities", {
+            "start": offset, "limit": 100, "startDate": start.isoformat(), "endDate": end.isoformat()}))
+        out += [a for a in page if a.get("activityId") is not None]
+        if len(page) < 100:
+            return out
+        offset += 100
