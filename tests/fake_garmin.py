@@ -1,19 +1,11 @@
-"""End-to-end test against a fake Garmin Personal API (no network, no real data).
-
-Run: python -m tests.test_end_to_end   (from the project root)
-"""
+"""A fake Garmin Connect Personal API for tests (no network, no real data)."""
 
 from __future__ import annotations
 
-import asyncio
 import json
-import os
 import random
-import tempfile
-import threading
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 TOKEN = "fake.jwt.token"
@@ -71,7 +63,8 @@ class FakeGarmin(BaseHTTPRequestHandler):
             r = _rng(date.fromisoformat(q["calendarDate"]))
             return self._send(200, {"calendarDate": q["calendarDate"], "totalSteps": r.randint(4000, 15000),
                                     "activeKilocalories": r.randint(300, 900), "totalKilocalories": r.randint(2200, 3100),
-                                    "highlyActiveSeconds": r.randint(600, 3600)})
+                                    "highlyActiveSeconds": r.randint(600, 3600), "restingHeartRate": r.randint(50, 58),
+                                    "minHeartRate": 48, "maxHeartRate": 165})
         if p == "/wellness-service/wellness/dailyHeartRate":
             r = _rng(date.fromisoformat(q["date"]))
             return self._send(200, {"calendarDate": q["date"], "restingHeartRate": r.randint(50, 58),
@@ -123,80 +116,3 @@ class FakeGarmin(BaseHTTPRequestHandler):
         if p == "/biometric-service/heartRateZones/v2":
             return self._send(200, [{"sport": "DEFAULT", "zone1Floor": 98, "zone5Floor": 170}])
         self._send(204)
-
-
-def main() -> None:
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeGarmin)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-
-    tmp = Path(tempfile.mkdtemp())
-    (tmp / "key").write_text(KEY + "\n")
-    os.environ.update(GARMIN_DB_PATH=str(tmp / "g.db"), GARMIN_API_KEY_FILE=str(tmp / "key"),
-                      GARMIN_BASE_URL=f"http://127.0.0.1:{srv.server_address[1]}",
-                      GARMIN_BACKFILL_DAYS="400",
-                      GARMIN_REQUEST_DELAY="0")
-
-    from coach.config import Settings
-    from coach.sync import sync_once
-    from coach import db, queries
-
-    s = Settings()
-    r1 = sync_once(s)
-    print("first sync:", json.dumps(r1["records"]), "errors:", r1["errors"], f"{r1['seconds']}s")
-    assert not r1["errors"], r1["errors"]
-    assert rate_limited_once["done"]
-    for kind in ("daily_summary", "heart_rate", "sleep", "hrv", "weight", "activities", "body_battery", "daily_summary_v2"):
-        assert r1["records"].get(kind), f"nothing synced for {kind}"
-
-    before = dict(hits)
-    r2 = sync_once(s)  # incremental: should only touch the resync window
-    print("second sync:", json.dumps(r2["records"]))
-    assert r2["records"]["daily_summary"] <= 8
-
-    conn = db.connect(s.db_path, read_only=True)
-    ov = queries.overview(conn)
-    assert ov["last_7_days"]["avg_steps"] and ov["last_7_days"]["avg_rhr"], ov
-    assert ov["weight"]["latest_kg"] and ov["weight"]["trend_last_28d_kg_per_week"] < 0, ov["weight"]
-    dm = queries.daily_metrics(conn)
-    sample = dm["days"][-2]
-    for k in ("steps", "rhr", "sleep_h", "hrv_ms", "stress_avg", "intensity_min", "sleep_score"):
-        assert k in sample, (k, sample)
-    wk = queries.weekly_training(conn, 4)
-    assert any(w["by_type"].get("running") for w in wk["weeks"]), wk
-    runs = queries.activities(conn, activity_type="run")
-    assert runs["activities"][0]["pace_min_per_mi"] > 0
-    assert queries.profile(conn, {"text": None, "source": None})["garmin_settings"]["weight_kg"] == 88.0
-    assert queries.run_sql(conn, "SELECT kind, COUNT(*) FROM records GROUP BY kind")["rows"]
-    for bad in ("DELETE FROM records", "SELECT 1; DROP TABLE records"):
-        try:
-            queries.run_sql(conn, bad)
-            raise AssertionError("unsafe SQL accepted: " + bad)
-        except ValueError:
-            pass
-    try:  # read-only connection must refuse writes even if the regex were bypassed
-        conn.execute("INSERT INTO sync_state VALUES ('x','y')")
-        raise AssertionError("write succeeded on read-only connection")
-    except Exception as e:
-        assert "readonly" in str(e).lower() or "query_only" in str(e).lower() or "read-only" in str(e).lower(), e
-
-    # MCP layer: list and call tools through the server object.
-    from coach import mcp_server
-
-    async def mcp_checks():
-        tools = await mcp_server.mcp.list_tools()
-        names = sorted(t.name for t in tools)
-        print("MCP tools:", names)
-        assert {"get_overview", "get_daily_metrics", "query_database", "sync_now"} <= set(names)
-        res = await mcp_server.mcp.call_tool("get_recovery_status", {})
-        print("get_recovery_status ->", str(res)[:300])
-        res = await mcp_server.mcp.call_tool("get_weekly_training", {"weeks": 2})
-        assert "week_of" in str(res)
-
-    asyncio.run(mcp_checks())
-    print("\nOverview sample:\n", json.dumps(ov, indent=1)[:1500])
-    print("\nALL CHECKS PASSED")
-    srv.shutdown()
-
-
-if __name__ == "__main__":
-    main()

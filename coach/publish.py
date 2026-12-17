@@ -31,9 +31,8 @@ from typing import Any
 from . import fitparse
 from .api import GarminApiError, GarminPersonalApi
 from .config import Settings
-from .extract import body_fat, first_key, num, weight_kg
+from .extract import as_list as _as_list, body_fat, chunks as _chunks, date_of as _date_of, days as _days, first_key, num, weight_kg
 from .render import GENERATED_BY, Doc, Format, fmt_duration, merge, user_section_from_template
-from .sync import _as_list, _chunks, _date_of, _days
 from .trilium import Trilium, TriliumError, attachment_href, label_values, labels as note_labels, own_relations
 
 log = logging.getLogger(__name__)
@@ -196,17 +195,15 @@ def fetch_days(api: GarminPersonalApi, start: date, end: date) -> tuple[dict[str
             f"/metrics-service/metrics/maxmet/daily/{S}/{E}"))])
         safe(lambda: [put("hydration", _date_of(i, ("calendarDate", "date")), i) for i in _as_list(api.request(
             f"/usersummary-service/stats/hydration/daily/{S}/{E}"), "values", "data")])
+    # One request per day: the daily summary also carries resting/min/max HR. Fitness age only changes
+    # slowly and Garmin reports it whether or not anything was recorded, so it's fetched for the last
+    # week only (i.e. by the scheduled sync), not for every day of a backfill.
+    recent = date.today() - timedelta(days=6)
     for d in _days(start, end):
         D = d.isoformat()
         safe(lambda: put("summary", D, api.request("/usersummary-service/usersummary/daily", {"calendarDate": D})))
-
-        def hr():
-            j = api.request("/wellness-service/wellness/dailyHeartRate", {"date": D})
-            if j:
-                j.pop("heartRateValues", None)
-            put("heart_rate", D, j)
-        safe(hr)
-        safe(lambda: put("fitness_age", D, api.request(f"/fitnessage-service/fitnessage/v2/{D}")))
+        if d >= recent:
+            safe(lambda: put("fitness_age", D, api.request(f"/fitnessage-service/fitnessage/v2/{D}")))
     return days, failures
 
 
@@ -417,10 +414,11 @@ class Result:
     unchanged: int = 0
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    extra: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {"created": self.created, "updated": self.updated, "unchanged": self.unchanged,
-                "warnings": self.warnings, "errors": self.errors}
+                "warnings": self.warnings, "errors": self.errors, **self.extra}
 
 
 def template_keys(note: dict) -> list[str]:
@@ -482,9 +480,13 @@ class Templates:
     def day(self) -> Template:
         return self.by_type.get(DAY_TEMPLATE_KEY, NO_TEMPLATE)
 
-    def resolve(self, activity: dict) -> tuple[Template, str]:
-        """(template, how it matched) for an activity."""
-        for key in self.chain(activity):
+    def resolve(self, activity: dict, chain: list[str] | None = None) -> tuple[Template, str]:
+        """(template, how it matched) for an activity. `chain` (e.g. stored with the activity) is used
+        if Garmin's type hierarchy isn't available."""
+        computed = self.chain(activity)
+        if chain and len(chain) > len(computed):
+            computed = [norm_type(k) for k in chain]
+        for key in computed:
             if key in self.by_type and key != DAY_TEMPLATE_KEY:
                 return self.by_type[key], key
         if DEFAULT_TEMPLATE_KEY in self.by_type:
@@ -501,9 +503,6 @@ class Publisher:
         self.templates = Templates(tri, settings.templates_id, self.load_template, garmin)
         self.day_tpl = self.templates.day
         self.res.warnings += self.templates.conflicts
-        self.years: dict[str, str] = {}
-        self.months: dict[str, str] = {}
-        self.day_notes: dict[str, dict] = {}
         self.raw_days: dict[str, dict] = {}
 
     def load_template(self, note_id: str | None) -> Template:
@@ -517,27 +516,23 @@ class Publisher:
         return self._templates[note_id]
 
     # -------------------------------------------------------------- folders
-    def _load_folders(self) -> None:
-        y, m = tname("year"), tname("month")
-        for n in self.tri.search(f"#{y}"):
-            self.years[note_labels(n)[y]["value"]] = n["noteId"]
-        for n in self.tri.search(f"#{m}"):
-            self.months[note_labels(n)[m]["value"]] = n["noteId"]
-
-    def _folder(self, key: str, cache: dict, parent: str, title: str, label: str, position: int) -> str:
-        if key not in cache:
-            note = self.tri.create_note(parent, title, "", "text", position=position)
-            self.tri.add_attribute(note["noteId"], "label", label, key)
-            self._fix_template_relation(note["noteId"], self.tri.note(note["noteId"]).get("attributes", []),
-                                        NO_TEMPLATE)
-            cache[key] = note["noteId"]
-            self.res.created.append(f"folder {title}")
-        return cache[key]
+    def _ensure_folder(self, key: str, parent: str, title: str, label: str, position: int) -> str:
+        """Find (by exact lookup, now) or create a folder note - like `mkdir -p`, one level."""
+        found = self._find_one(f'#{label}="{key}"', label, key, "folder")
+        if found:
+            return found["noteId"]
+        note = self.tri.create_note(parent, title, "", "text", position=position)
+        self.tri.add_attribute(note["noteId"], "label", label, key)
+        self._fix_template_relation(note["noteId"], self.tri.note(note["noteId"]).get("attributes", []),
+                                    NO_TEMPLATE)
+        self.res.created.append(f"folder {title}")
+        return note["noteId"]
 
     def _month_folder(self, d: date) -> str:
-        year = self._folder(str(d.year), self.years, self.tri.root, str(d.year), tname("year"), d.year)
-        return self._folder(f"{d:%Y-%m}", self.months, year, f"{d.month:02d} - {calendar.month_name[d.month]}",
-                            tname("month"), d.month * 10)
+        """Resolved at the moment a day note is inserted, so folders deleted earlier are recreated."""
+        year = self._ensure_folder(str(d.year), self.tri.root, str(d.year), tname("year"), d.year)
+        return self._ensure_folder(f"{d:%Y-%m}", year, f"{d.month:02d} - {calendar.month_name[d.month]}",
+                                   tname("month"), d.month * 10)
 
     # -------------------------------------------------------------- lookups
     def _remember(self, index: dict, key: str, note: dict, kind: str) -> None:
@@ -554,17 +549,26 @@ class Publisher:
             self.res.warnings.append(msg)
 
     def _day_note(self, d: str) -> dict | None:
-        """The day note for a date: from this run's cache, else an exact lookup."""
-        if d not in self.day_notes:
-            found = self._find_one(f'#{tname("day")}="{d}"', tname("day"), d, "day")
-            if found:
-                self.day_notes[d] = found
-        return self.day_notes.get(d)
+        """The day note for a date, looked up now (no caching across the run)."""
+        return self._find_one(f'#{tname("day")}="{d}"', tname("day"), d, "day")
+
+    def _json_attachment(self, note_id: str, title: str) -> Any:
+        att = next((a for a in self.tri.attachments(note_id) if a.get("title") == title), None)
+        return json.loads(self.tri.attachment_content(att["attachmentId"])) if att else None
 
     def _find_one(self, query: str, label: str, key: str, kind: str) -> dict | None:
-        """Exact lookup of an existing note by its key (date or Garmin activity ID)."""
+        """Exact lookup of an existing note by its key (date, month, year or Garmin activity ID).
+        Each search hit is re-fetched by ID: Trilium's search has been seen returning notes that were
+        just deleted, and a note that no longer exists must be treated as missing (and recreated)."""
         found: dict[str, dict] = {}
-        for n in self.tri.search(query):
+        for hit in self.tri.search(query):
+            try:
+                n = self.tri.note(hit["noteId"])
+            except TriliumError as e:
+                if e.status == 404:
+                    log.info("Ignoring search hit %s for %s: note no longer exists", hit["noteId"], key)
+                    continue
+                raise
             if note_labels(n).get(label, {}).get("value") == key:
                 self._remember(found, key, n, kind)
         return found.get(key)
@@ -666,33 +670,35 @@ class Publisher:
         return existing
 
     # -------------------------------------------------------------- days
-    def publish_day(self, d: str, raw: dict) -> str:
+    def publish_day(self, d: str, raw: dict, existing: dict | None = None) -> dict:
         day = date.fromisoformat(d)
         lbls = day_labels(d, raw)
         # All-day calendar event, titled with the day's key numbers (the tree keeps "16 - Wednesday").
         lbls.update({"startDate": d, "summaryTitle": day_summary_title(lbls),
                      "calendar:title": tname("summaryTitle")})
         title = f"{day.day:02d} - {calendar.day_name[day.weekday()]}"
-        existing = self._day_note(d)
+        existing = existing or self._day_note(d)
         parent = None if existing else self._month_folder(day)
         attach = [("garmin-daily.json", "application/json",
                    json.dumps(raw, indent=1, sort_keys=True, default=str).encode())] if raw else []
         note = self._upsert(kind="day", existing=existing, parent=parent, title=title, position=day.day * 10,
                             tpl=self.day_tpl, doc=day_doc(lbls, self.imperial), lbls=lbls, managed=DAY_LABELS,
                             attachments=attach)
-        self.day_notes[d] = note
-        return note["noteId"]
+        return note
 
     # -------------------------------------------------------------- activities
-    def _original_for(self, a: dict, existing: dict | None) -> tuple[str | None, bytes | None, str, str | None, bool]:
+    def _original_for(self, a: dict, existing: dict | None, download: bool = True
+                      ) -> tuple[str | None, bytes | None, str, str | None, bool]:
         """(filename, bytes, kind, error, already_attached). Re-uses the attachment in Trilium if present,
-        otherwise downloads the original file (FIT, TCX, GPX, ...) from Garmin."""
+        otherwise (if `download`) downloads the original file (FIT, TCX, GPX, ...) from Garmin."""
         if existing:
             for att in self.tri.attachments(existing["noteId"]):
                 title = att.get("title", "")
                 if title.lower().endswith(ORIGINAL_EXTS):
                     data = self.tri.attachment_content(att["attachmentId"])
                     return title, data, fitparse.sniff(title, data), None, True
+        if not download:
+            return None, None, "other", None, False
         try:
             blob = self.garmin.request(f"/download-service/files/activity/{a['activityId']}", raw=True)
             if not blob:
@@ -702,9 +708,10 @@ class Publisher:
         except (GarminApiError, ValueError, OSError, zipfile.BadZipFile) as e:
             return None, None, "other", str(e)[:200], False
 
-    def publish_activity(self, a: dict, existing: dict | None) -> None:
+    def publish_activity(self, a: dict, existing: dict | None, download: bool = True,
+                         stored_chain: list[str] | None = None) -> None:
         aid = str(a["activityId"])
-        tpl, _ = self.templates.resolve(a)
+        tpl, _ = self.templates.resolve(a, stored_chain)
         summary_hash = _hash(a, fitparse.PARSER_VERSION, RENDER_VERSION, tpl.note_id)
         # Cheap check first: unchanged Garmin summary + same template + correct calendar placement ->
         # skip without downloading anything.
@@ -718,7 +725,7 @@ class Publisher:
             else:
                 self.res.unchanged += 1
             return
-        name, data, kind, err, attached = self._original_for(a, existing)
+        name, data, kind, err, attached = self._original_for(a, existing, download)
         analysis, note = None, None
         if data and kind in fitparse.ANALYSABLE:
             try:
@@ -735,13 +742,16 @@ class Publisher:
         day_key = start.date().isoformat()
         parent = None
         if existing is None:
-            if not self._day_note(day_key):
-                self.publish_day(day_key, self.raw_days.get(day_key, {}))
-            parent = self.day_notes[day_key]["noteId"]
+            day = self._day_note(day_key)  # resolved at insertion time
+            if day is None:
+                self.res.warnings.append(f"activity {aid}: its day note {day_key} didn't exist; created it")
+                day = self.publish_day(day_key, self.raw_days.get(day_key, {}))
+            parent = day["noteId"]
         title = str(a.get("activityName") or lbls.get("activityType", "Activity").replace("_", " ").title())
         attach = [("garmin-activity.json", "application/json",
-                   json.dumps({"summary": a, "file_analysis": analysis}, indent=1, sort_keys=True,
-                              default=str).encode())]
+                   json.dumps({"summary": a, "file_analysis": analysis,
+                               "type_chain": self.templates.chain(a) or stored_chain},
+                              indent=1, sort_keys=True, default=str).encode())]
         original = [(name, fitparse.MIMES.get(kind, fitparse.MIMES["other"]), data)] if data and not attached else []
         lbls["summaryHash"] = summary_hash if not err else "retry"
         self._upsert(kind="activity", existing=existing, parent=parent, title=title,
@@ -750,42 +760,82 @@ class Publisher:
                      managed=ACTIVITY_LABELS, attachments=attach + (original if existing else []),
                      always_attach=original if existing is None else [])
 
-    # -------------------------------------------------------------- run
-    def run(self, start: date, end: date) -> dict:
-        t0 = time.time()
-        log.info("Publishing %s -> %s to Trilium root %s", start, end, self.tri.root)
-        self._load_folders()
-        S, E = start.isoformat(), end.isoformat()
-        id_label = tname("activityId")
-
+    # -------------------------------------------------------------- run: pull from Garmin
+    def run_pull(self, start: date, end: date) -> None:
+        """Fetch everything for the range from Garmin; create and update notes as needed."""
+        acts = fetch_activities(self.garmin, start, end)
+        act_days = {str(a.get("startTimeLocal"))[:10] for a in acts}
         days, failures = fetch_days(self.garmin, start, end)
+        self.raw_days = days
         if failures:
             self.res.warnings.append(f"{len(failures)} Garmin request(s) failed (first: {failures[0]}); existing "
                                      "day notes were left as they are this run so no metrics are lost.")
-        self.raw_days = days
         for d, raw in days.items():
-            if not raw or not day_has_data(day_labels(d, raw)):
-                continue  # nothing recorded that day (activity-only days get a note when the activity is published)
-            if failures and self._day_note(d):
-                continue  # keep the existing note rather than overwrite it with partial data
+            has_data = bool(raw) and day_has_data(day_labels(d, raw))
+            if not has_data and d not in act_days:
+                continue  # nothing recorded that day
             try:
-                self.publish_day(d, raw)
+                existing = self._day_note(d)
+                if failures and existing:
+                    continue  # keep the existing note rather than overwrite it with partial data
+                self.publish_day(d, raw, existing)
             except Exception as e:  # one bad day shouldn't stop the run
                 self.res.errors.append(f"day {d}: {type(e).__name__}: {e}")
                 log.exception("day %s failed", d)
-
-        for a in fetch_activities(self.garmin, start, end):
+        id_label = tname("activityId")
+        for a in acts:
             try:
                 aid = str(a["activityId"])
                 self.publish_activity(a, self._find_one(f'#{id_label}="{aid}"', id_label, aid, "activity"))
             except Exception as e:
                 self.res.errors.append(f"activity {a.get('activityId')}: {type(e).__name__}: {e}")
                 log.exception("activity %s failed", a.get("activityId"))
-        out = {"start": S, "end": E, **self.res.as_dict(), "seconds": round(time.time() - t0, 1)}
-        log.info("Publish finished: %d created, %d updated, %d unchanged, %d warnings, %d errors",
-                 len(self.res.created), len(self.res.updated), self.res.unchanged,
-                 len(self.res.warnings), len(self.res.errors))
-        return out
+
+    # -------------------------------------------------------------- run: re-render from stored data
+    def run_render(self, start: date, end: date) -> None:
+        """Re-render existing day/activity notes from the data stored on them (garmin-*.json and the
+        original activity file). Garmin is only asked for the activity list (to report activities
+        missing from Trilium) and the activity-type hierarchy (for template matching)."""
+        try:
+            on_garmin = {str(a["activityId"]): a.get("activityName") for a in fetch_activities(self.garmin, start, end)}
+        except GarminApiError as e:
+            on_garmin = None
+            self.res.warnings.append(f"could not list Garmin activities for comparison: {e}")
+        seen: set[str] = set()
+        id_label = tname("activityId")
+        for d in _days(start, end):
+            D = d.isoformat()
+            try:
+                day = self._day_note(D)
+                if day is None:
+                    continue
+                raw = self._json_attachment(day["noteId"], "garmin-daily.json")
+                rev = {tname(n): n for n in DAY_LABELS}
+                if raw is None and day_has_data({rev[k]: v["value"] for k, v in note_labels(day).items() if k in rev}):
+                    self.res.warnings.append(f"day {D}: no stored garmin-daily.json - left as is "
+                                             "(run with --pull-garmin to rebuild it)")
+                else:
+                    self.publish_day(D, raw or {}, day)
+                for child in self.tri.children(day["noteId"]):
+                    aid = note_labels(child).get(id_label, {}).get("value")
+                    if not aid:
+                        continue
+                    seen.add(aid)
+                    stored = self._json_attachment(child["noteId"], "garmin-activity.json")
+                    if not stored or not stored.get("summary"):
+                        self.res.warnings.append(f"activity {aid}: no stored garmin-activity.json - left as is")
+                        continue
+                    self.publish_activity(stored["summary"], child, download=False,
+                                          stored_chain=stored.get("type_chain"))
+            except Exception as e:
+                self.res.errors.append(f"day {D}: {type(e).__name__}: {e}")
+                log.exception("day %s failed", D)
+        if on_garmin is not None:
+            missing = sorted(set(on_garmin) - seen)
+            self.res.extra["on_garmin_not_in_trilium"] = [f"{aid} ({on_garmin[aid]})" for aid in missing]
+            if missing:
+                self.res.warnings.append(f"{len(missing)} activit{'y is' if len(missing) == 1 else 'ies are'} on "
+                                         "Garmin but not in Trilium - run with --pull-garmin to add them")
 
 
 # ============================================================================ entry points
@@ -798,23 +848,34 @@ def make_publisher(settings: Settings) -> Publisher:
     return Publisher(garmin, tri, settings)
 
 
-def publish_once(settings: Settings, start: date | None = None, end: date | None = None,
-                 days: int | None = None) -> dict:
+def sync_activities(settings: Settings, start: date | None = None, end: date | None = None,
+                    days: int | None = None, pull_garmin: bool = False) -> dict:
+    """`coach sync-activities`. With pull_garmin: fetch from Garmin and create/update notes.
+    Without: re-render existing notes from their stored data. Default range: from the newest day
+    note (within 30 days) minus SYNC_RESYNC_DAYS, or the last SYNC_INITIAL_DAYS if there is none."""
+    t0 = time.time()
     pub = make_publisher(settings)
     end = end or date.today()
     if start is None:
         if days:
             start = end - timedelta(days=days - 1)
         else:
-            # Resume from the newest day note (within the last 30 days), re-checking a few recent days.
             day_label = tname("day")
             recent = pub.tri.search(f'#{day_label} >= "{(end - timedelta(days=30)).isoformat()}"')
             latest = max((note_labels(n)[day_label]["value"] for n in recent), default=None)
             if latest:
-                start = min(date.fromisoformat(latest), end) - timedelta(days=settings.publish_resync_days)
+                start = min(date.fromisoformat(latest), end) - timedelta(days=settings.sync_resync_days)
             else:
-                start = end - timedelta(days=settings.publish_initial_days - 1)
-    return pub.run(start, end)
+                start = end - timedelta(days=settings.sync_initial_days - 1)
+    mode = "pull-garmin" if pull_garmin else "render"
+    log.info("sync-activities (%s): %s -> %s", mode, start, end)
+    (pub.run_pull if pull_garmin else pub.run_render)(start, end)
+    out = {"mode": mode, "start": start.isoformat(), "end": end.isoformat(), **pub.res.as_dict(),
+           "garmin_requests": pub.garmin.requests, "seconds": round(time.time() - t0, 1)}
+    log.info("sync-activities finished: %d created, %d updated, %d unchanged, %d warnings, %d errors, "
+             "%d Garmin requests", len(pub.res.created), len(pub.res.updated), pub.res.unchanged,
+             len(pub.res.warnings), len(pub.res.errors), pub.garmin.requests)
+    return out
 
 
 def check(settings: Settings, recent_days: int = 30) -> dict:
@@ -895,12 +956,3 @@ def check(settings: Settings, recent_days: int = 30) -> dict:
                      "template": f"{tpl.title} [{tpl.note_id}] (matched: {how})" if tpl.note_id else "NO TEMPLATE"}
     out[f"recent_activity_types_last_{recent_days}_days"] = seen if garmin else "skipped (Garmin unavailable)"
     return out
-
-
-def serve(settings: Settings) -> None:
-    while True:
-        try:
-            publish_once(settings)
-        except Exception:
-            log.exception("Publish run failed")
-        time.sleep(settings.publish_interval_minutes * 60)

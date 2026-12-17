@@ -4,7 +4,8 @@ values differently between endpoints, so we look keys up breadth-first."""
 from __future__ import annotations
 
 from collections import deque
-from typing import Any, Iterable
+from datetime import date, timedelta
+from typing import Any, Iterable, Iterator
 
 
 def first_key(obj: Any, keys: Iterable[str], max_depth: int = 4) -> Any:
@@ -47,3 +48,39 @@ def weight_kg(item: dict) -> float | None:
 def body_fat(item: dict) -> float | None:
     latest = item.get("latestWeight") if isinstance(item.get("latestWeight"), dict) else item
     return num(latest, "bodyFat")
+
+
+def chunks(start: date, end: date, size: int) -> Iterator[tuple[date, date]]:
+    """Consecutive (first, last) date windows of at most `size` days covering start..end."""
+    cur = start
+    while cur <= end:
+        stop = min(end, cur + timedelta(days=size - 1))
+        yield cur, stop
+        cur = stop + timedelta(days=1)
+
+
+def days(start: date, end: date) -> Iterator[date]:
+    cur = start
+    while cur <= end:
+        yield cur
+        cur += timedelta(days=1)
+
+
+def as_list(payload: Any, *keys: str) -> list:
+    """A payload that is a list, or the first list found under one of `keys`."""
+    if payload is None:
+        return []
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for k in keys:
+            if isinstance(payload.get(k), list):
+                return payload[k]
+    return []
+
+
+def date_of(item: dict, keys: tuple[str, ...]) -> str | None:
+    val = first_key(item, keys)
+    if isinstance(val, str) and len(val) >= 10:
+        return val[:10]
+    return None

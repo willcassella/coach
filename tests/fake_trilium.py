@@ -22,6 +22,7 @@ class Store:
         self.attachments: dict[str, dict] = {}
         self.content_puts: dict[str, int] = {}
         self.writes: list[str] = []
+        self.ghosts: set[str] = set()  # deleted notes that search still returns (stale index)
         self.add("root", "root", None)
 
     def add(self, note_id, title, parent, content="", ntype="text", mime="text/html", attrs=()):
@@ -114,7 +115,7 @@ def make_handler(store: Store):
             if p == "/etapi/notes":
                 return self._send(200, {"results": store.search(q["search"], q.get("ancestorNoteId"))})
             m = re.fullmatch(r"/etapi/notes/(\w+)(/content|/attachments)?", p)
-            if m and m.group(1) in store.notes:
+            if m and m.group(1) in store.notes and m.group(1) not in store.ghosts:
                 n = store.notes[m.group(1)]
                 if m.group(2) == "/content":
                     return self._send(200, n["content"], "text/html")
@@ -134,6 +135,9 @@ def make_handler(store: Store):
             store.writes.append(f"POST {self.path}")
             if self.path == "/etapi/create-note":
                 parent = body["parentNoteId"]
+                if parent not in store.notes or parent in store.ghosts:
+                    return self._send(400, {"status": 400, "code": "PROPERTY_VALIDATION_ERROR",
+                                            "message": f"Validation failed on property 'parentNoteId': Note '{parent}' does not exist."})
                 n = store.add(nid(), body["title"], parent, body.get("content", ""), body.get("type", "text"),
                               body.get("mime"))
                 # Like Trilium: apply the parent's ~child:template, and an inherited one from above.

@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from tests import fake_trilium as ft
-from tests import test_end_to_end as tg
+from tests import fake_garmin as tg
 from tests.fit_factory import run_fit, strength_fit
 
 OVERRIDE_STEPS: dict[str, int] = {}
@@ -75,10 +75,10 @@ def settings(tmp: Path, garmin_url: str, tri_url: str, root: str, template: str 
     from coach.config import Settings
     (tmp / "gkey").write_text(tg.KEY)
     (tmp / "ttoken").write_text(ft.TOKEN + "\n")
-    return Settings(db_path=tmp / "unused.db", api_key_file=tmp / "gkey", base_url=garmin_url, request_delay=0,
+    return Settings(api_key_file=tmp / "gkey", base_url=garmin_url, request_delay=0,
                     trilium_url=tri_url, trilium_sync_token_file=tmp / "ttoken", activities_id=root,
                     templates_id=activity_templates, display_units="imperial",
-                    publish_initial_days=7, publish_resync_days=3)
+                    sync_initial_days=7, sync_resync_days=3)
 
 
 def build_world(template_type="text"):
@@ -138,7 +138,8 @@ def main():
     gsrv = ThreadingHTTPServer(("127.0.0.1", 0), Garmin)
     threading.Thread(target=gsrv.serve_forever, daemon=True).start()
     gurl = f"http://127.0.0.1:{gsrv.server_address[1]}"
-    from coach.publish import publish_once, check
+    from coach.publish import check, sync_activities
+    publish_once = lambda *a, **k: sync_activities(*a, pull_garmin=True, **k)
     from coach.trilium import ScopeError, Trilium
 
     # ------------------------------------------------------------ text template, first run
@@ -219,7 +220,52 @@ def main():
     assert not r2["created"] and not r2["updated"], r2
     assert sum(store.content_puts.values()) == puts_before and len(store.writes) == writes_before, \
         store.writes[writes_before:]
-    print("run2: no-op, unchanged =", r2["unchanged"])
+    print("run2: no-op, unchanged =", r2["unchanged"], "| garmin requests:", r2["garmin_requests"])
+    assert r1["mode"] == "pull-garmin" and r1["garmin_requests"] > 7, r1["garmin_requests"]
+    assert not any("didn't exist" in w for w in r1["warnings"]), "activity days get day notes in the day phase"
+
+    # ------------------------------------------------------------ render mode (no --pull-garmin)
+    import coach.publish as P
+    old_rv, P.RENDER_VERSION = P.RENDER_VERSION, "render-test"
+    rr = sync_activities(s, days=7)
+    P.RENDER_VERSION = old_rv
+    print("render:", len(rr["updated"]), "updated, garmin requests:", rr["garmin_requests"])
+    assert rr["mode"] == "render" and not rr["created"] and not rr["errors"], rr
+    assert len(rr["updated"]) == len(days) + len(acts), (len(rr["updated"]), len(days), len(acts))
+    assert rr["garmin_requests"] <= 3, f"render mode only makes cheap Garmin requests: {rr['garmin_requests']}"
+    assert d0["content"].endswith("<p>Slept badly, legs heavy.</p>") and run["content"].endswith(
+        "<p>Felt great after mile 2.</p>"), "user notes survive a re-render"
+    assert REL(trail) == ["t_run"], "parent-type template matching still works in render mode"
+    assert rr["on_garmin_not_in_trilium"] == [], rr["on_garmin_not_in_trilium"]
+    # an activity missing from Trilium is reported (not created) by render mode, created by pull mode
+    walk_parent = walk["parentNoteIds"][0]
+    store.notes[walk_parent]["childNoteIds"].remove(walk["noteId"])
+    store.notes.pop(walk["noteId"])
+    rm = sync_activities(s, days=7)
+    assert any("Evening Walk" in x for x in rm["on_garmin_not_in_trilium"]) and not rm["created"], rm
+    rp = publish_once(s, days=7)
+    assert any(c.endswith("Evening Walk") for c in rp["created"]), rp["created"]
+    walk = next(n for n in store.notes.values() if n["title"] == "Evening Walk")
+    walk["content"] += ""  # (re-bound for later assertions)
+
+    # ------------------------------------------------------------ activity whose day note vanished: warn + create
+    from coach.publish import make_publisher, fetch_activities
+    pub = make_publisher(s)
+    a_str = next(a for a in fetch_activities(pub.garmin, today - timedelta(days=6), today)
+                 if a["activityType"]["typeKey"] == "strength_training")
+    s_note = next(n for n in store.notes.values() if store.label(n, "garminActivityId") == str(a_str["activityId"]))
+    s_day = store.notes[s_note["parentNoteIds"][0]]
+    for nid in (s_note["noteId"], s_day["noteId"]):
+        n = store.notes.pop(nid)
+        for p_ in n["parentNoteIds"]:
+            if p_ in store.notes:
+                store.notes[p_]["childNoteIds"].remove(nid)
+    pub.publish_activity(a_str, None)
+    assert any("didn't exist; created it" in w for w in pub.res.warnings), pub.res.warnings
+    new_day = next(n for n in store.notes.values() if store.label(n, "fitDay") == store.label(s_day, "fitDay"))
+    assert any(store.label(store.notes[c], "garminActivityId") == str(a_str["activityId"]) for c in new_day["childNoteIds"])
+    strength = next(n for n in store.notes.values() if store.label(n, "garminActivityId") == str(a_str["activityId"]))
+    publish_once(s, days=7)  # restore the day note's data
 
     # ------------------------------------------------------------ Garmin data changes for one day
     OVERRIDE_STEPS[today.isoformat()] = 12345
@@ -313,6 +359,25 @@ def main():
         raise AssertionError("truncated search was accepted")
     except _TE:
         pass
+
+    # ------------------------------------------------------------ user deleted a month; search still returns it
+    def ghost(nid):
+        store.ghosts.add(nid)
+        for c in store.notes[nid]["childNoteIds"]:
+            ghost(c)
+    month_id = d0["parentNoteIds"][0]
+    month_key = store.label(store.notes[month_id], "fitMonth")
+    ghost(month_id)
+    r_ghost = publish_once(s, days=7)
+    assert not r_ghost["errors"], r_ghost["errors"]
+    live_months = [n for n in store.notes.values() if store.label(n, "fitMonth") == month_key
+                   and n["noteId"] not in store.ghosts]
+    assert len(live_months) == 1 and live_months[0]["childNoteIds"], "month folder and its days recreated"
+    assert any(store.label(n, "fitDay") == today.isoformat() and n["noteId"] not in store.ghosts
+               for n in store.notes.values()), "today's day note recreated"
+    for nid in list(store.ghosts):  # really remove them now
+        store.notes.pop(nid, None)
+    store.ghosts.clear()
 
     # ------------------------------------------------------------ scope guard
     tri = Trilium(turl, ft.TOKEN, "fitness")

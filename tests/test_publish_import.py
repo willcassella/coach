@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from tests import fake_trilium as ft
-from tests import test_end_to_end as tg
+from tests import fake_garmin as tg
 from tests import test_publish as tp
 from tests.tcx_factory import run_gpx, run_tcx, walk_gpx
 
@@ -76,7 +76,8 @@ def main():
     tmp = Path(tempfile.mkdtemp())
     s = tp.settings(tmp, f"http://127.0.0.1:{gsrv.server_address[1]}",
                     f"http://127.0.0.1:{tsrv.server_address[1]}", "fitness", None)
-    from coach.publish import publish_once
+    from coach.publish import sync_activities
+    publish_once = lambda *a, **k: sync_activities(*a, pull_garmin=True, **k)
 
     r = publish_once(s, date(2020, 3, 1), date(2020, 4, 30))
     print("publish:", r["created"], "warnings:", r["warnings"], "errors:", r["errors"])

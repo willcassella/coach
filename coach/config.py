@@ -17,28 +17,22 @@ def _float(name: str, default: float) -> float:
 
 @dataclass(frozen=True)
 class Settings:
-    db_path: Path = Path(os.environ.get("GARMIN_DB_PATH", "/data/garmin.db"))
     api_key_file: Path = Path(os.environ.get("GARMIN_API_KEY_FILE", "/run/secrets/garmin_api_key"))
     base_url: str = os.environ.get("GARMIN_BASE_URL", "https://personal.connectapi.garmin.com").rstrip("/")
     calendars_file: Path = Path(os.environ.get("GARMIN_CALENDARS_FILE", "/run/secrets/calendars"))
-    backfill_days: int = _int("GARMIN_BACKFILL_DAYS", 365)
-    resync_days: int = _int("GARMIN_RESYNC_DAYS", 7)
-    sync_interval_hours: float = _float("GARMIN_SYNC_INTERVAL_HOURS", 6)
     request_delay: float = _float("GARMIN_REQUEST_DELAY", 0.7)
 
-    # --- Trilium publishing (garmin-sync) -------------------------------------------
+    # --- Trilium ------------------------------------------------------------------
     trilium_url: str = os.environ.get("TRILIUM_URL", "").rstrip("/")
     trilium_sync_token_file: Path = Path(os.environ.get("TRILIUM_SYNC_TOKEN_FILE", "/run/secrets/trilium_sync_token"))
     trilium_coach_token_file: Path = Path(os.environ.get("TRILIUM_COACH_TOKEN_FILE", "/run/secrets/trilium_coach_token"))
     profile_note_id: str = os.environ.get("FITNESS_PROFILE_NOTE_ID", "").strip()
     activities_id: str = os.environ.get("FITNESS_ACTIVITIES_NOTE_ID", "").strip()
     # Folder of templates, matched by #fitTemplateFor=day | <Garmin activity type> | default.
-    templates_id: str = (os.environ.get("FITNESS_TEMPLATES_NOTE_ID")
-                         or os.environ.get("FITNESS_ACTIVITY_TEMPLATES_NOTE_ID", "")).strip()
+    templates_id: str = os.environ.get("FITNESS_TEMPLATES_NOTE_ID", "").strip()
     display_units: str = os.environ.get("DISPLAY_UNITS", "imperial").strip().lower()
-    publish_interval_minutes: float = _float("PUBLISH_INTERVAL_MINUTES", 60)
-    publish_resync_days: int = _int("PUBLISH_RESYNC_DAYS", 3)
-    publish_initial_days: int = _int("PUBLISH_INITIAL_DAYS", 7)
+    sync_resync_days: int = _int("SYNC_RESYNC_DAYS", 3)
+    sync_initial_days: int = _int("SYNC_INITIAL_DAYS", 7)
 
     def trilium_token(self, path: Path) -> str:
         if not self.trilium_url:

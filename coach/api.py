@@ -37,6 +37,7 @@ class GarminPersonalApi:
         self._token: str | None = None
         self._token_time = 0.0
         self._last_call = 0.0
+        self.requests = 0  # HTTP requests made to Garmin (incl. token requests and retries)
 
     # ---------------------------------------------------------------- auth
     def _fetch_token(self, attempts: int = 4) -> str:
@@ -47,6 +48,7 @@ class GarminPersonalApi:
                 wait = min(60, 5 * 3 ** (attempt - 1))  # 5s, 15s, 45s
                 log.warning("Garmin token request failed (%s) - retrying in %ss", last, wait)
                 time.sleep(wait)
+            self.requests += 1
             req = urllib.request.Request(
                 self._base + TOKEN_PATH,
                 method="POST",
@@ -96,6 +98,7 @@ class GarminPersonalApi:
         retried_auth = False
         for attempt in range(6):
             self._throttle()
+            self.requests += 1
             req = urllib.request.Request(url, headers={
                 "Authorization": f"Bearer {self._token_value()}",
                 "Accept": "*/*",  # Garmin may answer 406 to application/json

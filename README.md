@@ -1,78 +1,59 @@
 # coach
 
-A self-hosted bridge between your Garmin data and an AI coach.
+A self-hosted AI fitness coach built on your own data:
 
 ```text
-Garmin Connect ──(official Personal API, your key)──▶ sync service ──▶ SQLite (Docker volume, on your Mac)
-                                                                          │ read-only
-                                          Claude Desktop / local model ◀──┘ MCP server (stdio, docker exec)
-Google Calendar ──(secret iCal addresses you choose, read-only)──────────────────▲
+Garmin Connect ──(official Personal API)──▶ garmin-sync ──ETAPI──▶ Trilium   (one note per day / activity)
+                                                                      │ ETAPI, read-only
+Google Calendar ──(secret iCal addresses, read-only)──▶ coach (MCP) ◀─┘ + your athlete-profile note
+                                                           ▲
+                                                    Claude Desktop / a local model
 ```
 
-- **Your key.** Data comes from Garmin's official Personal API using a key you create. No unofficial logins, and no third-party services.
-- **Your machine.** Everything is stored in a Docker volume on your Mac. The container publishes no ports.
-- **The model sees only what it asks for.** Your full history stays local. Claude (or a local model) only receives the results of the tool calls it makes during a conversation.
-- **Small and easy to audit.** It uses the standard library plus the `mcp` package, runs on `python:3.13-alpine` as a non-root user, and the container is read-only.
+- **`garmin-sync`** pulls from Garmin's official Personal API with a key you create, and keeps day and activity notes in Trilium up to date. It is the only part that talks to Garmin.
+- **`coach`** is an MCP server that the model calls. It reads those notes, your profile note and your calendars, and never writes.
+- **Your data stays with you.** Everything lives in your Trilium. The model only sees what its tool calls return during a conversation.
+- **Locked-down containers.** One small `python:3.13-alpine` image runs as a non-root user, on a read-only filesystem, with no published ports.
 
-## What gets synced
+## Setup
 
-| Data | Endpoint | Notes |
-| --- | --- | --- |
-| Daily summary (steps, calories) | `usersummary/daily`, `v2/dailysummaries` | v2 adds stress and intensity minutes |
-| Resting / min / max HR | `wellness/dailyHeartRate` | intraday samples dropped |
-| Sleep (duration, stages, score) | `sleep/dailySleepSummariesByDate` | |
-| HRV (last-night avg, status) | `hrv/daily` | |
-| Body Battery (charged/drained) | `bodyBattery/reports/daily` | |
-| Weight & body composition | `weight/range` | |
-| VO2 max | `metrics/maxmet/daily` | |
-| Activities (summaries) | `activities/search/activities` | |
-| Profile settings & HR zones | `userprofile/settings`, `heartRateZones/v2` | |
+You need Docker (Docker Desktop, OrbStack or Colima), a Trilium server, and the Claude desktop app.
 
-The first run backfills 365 days. That's about 800 API calls and takes roughly 10 minutes, because requests are spaced out to stay well under Garmin's rate limits. After that, the service syncs every 6 hours and re-fetches the last 7 days each time, since Garmin revises recent days as your watch syncs. Raw JSON is stored as-is, so a field Garmin adds later is already in your database.
-
-The Personal API is **read-only**, so the coach can suggest workouts but can't put them on your watch. That feature (the Training API) is only in Garmin's business tier.
-
-## Setup (macOS)
-
-You need Docker Desktop, OrbStack or Colima, plus the Claude desktop app.
-
-### 1. Create your Garmin Personal API key
-
-On the web, open Garmin Connect → **Settings → Personal API Key → Create Key**. Choose the longest expiry (1 year). Garmin shows the key **only once**.
-
-### 2. Add your API key
-
-Copy the key to your clipboard, then run the following in the project folder. Using `pbpaste` keeps the key out of your shell history:
-
+### 1. Garmin Personal API key
+On the web, open Garmin Connect → **Settings → Personal API Key → Create Key**. Choose the longest expiry (1 year). Garmin shows the key **only once**. With it on your clipboard:
 ```bash
 pbpaste > secrets/garmin_api_key && chmod 600 secrets/garmin_api_key
 ```
 
-### 3. Point it at your athlete profile
-The profile holds your preferences, nutrition and health notes; goals come from the goals calendar. The coach reads it from Trilium over ETAPI, with its own token, which it only uses for reading:
+### 2. Trilium
+Your Fitness calendar is a Calendar collection with two child notes:
+- **Activities** (`FITNESS_ACTIVITIES_NOTE_ID`): garmin-sync builds the year/month/day tree here.
+- **Templates** (`FITNESS_TEMPLATES_NOTE_ID`): day and activity templates (see below).
 
-1. Create an ETAPI token in Trilium (Options → ETAPI), named e.g. "coach". With the token on your clipboard:
-   `pbpaste > secrets/trilium_coach_token && chmod 600 secrets/trilium_coach_token`
-2. Set `FITNESS_PROFILE_NOTE_ID` in `.env` to the profile note's ID (Note Info in Trilium).
-3. Check what the coach will see: `docker exec coach coach profile`
+Plus an **athlete profile** note anywhere (`FITNESS_PROFILE_NOTE_ID`) holding your preferences, nutrition and health notes.
 
-Markdown and Trilium rich-text (HTML) notes both work; HTML is converted to Markdown-style text. Edits are picked up immediately. If Trilium can't be reached, the coach is told so and asks you directly.
+Copy `.env.example` to `.env` and fill in `TRILIUM_URL` and the three note IDs (Note Info in Trilium shows a note's ID).
 
-### 3b. Connect your calendars (optional)
-
-See [Calendars](#calendars). Skip for now if you like, but `secrets/calendars` must exist. It can be all comments.
-
-### 4. Build and start
-
+Create two ETAPI tokens (Options → ETAPI), one per container:
 ```bash
-docker compose up -d --build
-docker exec coach coach check      # "OK - Garmin accepted the API key."
-docker compose logs -f coach              # watch the first backfill
-docker exec coach coach status     # what's in the database
+pbpaste > secrets/trilium_sync_token  && chmod 600 secrets/trilium_sync_token    # "garmin-sync": writes under Activities
+pbpaste > secrets/trilium_coach_token && chmod 600 secrets/trilium_coach_token   # "coach": only ever reads
+```
+Trilium tokens can't be limited to part of your notes. The code enforces the limits instead: the sync refuses to write outside Activities, and the coach's client refuses any request that would write.
+
+### 3. Calendars (optional)
+See [Calendars](#calendars). `secrets/calendars` must exist, but it can contain only comments.
+
+### 4. Build, start and sync
+```bash
+docker compose up -d --build                                                       # starts the coach
+docker compose run --rm garmin-sync coach sync-check                               # verify config (no writes)
+docker compose run --rm garmin-sync coach sync-activities --pull-garmin --days 7   # first sync
+docker exec coach coach profile                                                    # what the coach sees as your profile
 ```
 
 ### 5. Connect Claude Desktop
-Open Claude Desktop → **Settings → Developer → Edit Config**, add the following, then quit and reopen Claude:
+Open Claude Desktop → **Settings → Developer → Edit Config**, add the following, then quit Claude with Cmd-Q and reopen it:
 
 ```json
 {
@@ -85,18 +66,14 @@ Open Claude Desktop → **Settings → Developer → Edit Config**, add the foll
 }
 ```
 
-Run `which docker` and use the full path it prints. Claude Desktop doesn't use your shell's PATH. With Colima/Homebrew the path is often `/opt/homebrew/bin/docker`.
+Use the path that `which docker` prints, since Claude Desktop doesn't use your shell's PATH. Each conversation starts its own MCP server process inside the running `coach` container.
 
-To try it, start a chat with *"Use coach: look at my last 4 weeks and plan next week's training and meals."*
+## garmin-sync: Garmin → Trilium
 
-For best results, create a Claude **Project** for coaching so your conversations stay in one place.
-
-## garmin-sync: publishing to Trilium
-
-A second container, `garmin-sync`, publishes your Garmin data into Trilium as a journal-style tree under a note you choose, such as your Fitness Calendar collection:
+`garmin-sync` writes your Garmin data into Trilium as a journal-style tree under your Activities note (`FITNESS_ACTIVITIES_NOTE_ID`):
 
 ```text
-Fitness
+Activities
 └── 2026
     └── 12 - December
         └── 15 - Tuesday        day note: sleep, recovery, activity and body metrics
@@ -133,31 +110,42 @@ Fitness
   - Other formats are attached as-is, with a note that detailed analysis isn't available.
 - **Start and end locations.** `#fitStartLoc` and `#fitEndLoc` hold `"lat,lon"` in decimal degrees, from Garmin's activity summary or, failing that, the original file.
 - **Attachments.** Each note gets the raw Garmin data (`garmin-daily.json` / `garmin-activity.json`). Activity notes also get the original file (FIT, TCX or GPX), including the full GPS track.
-- **Only changed notes are rewritten.** Unchanged notes are skipped using a `#garminSyncHash` label, so Trilium doesn't pile up note revisions. Notes are matched by `#fitnessDay` / `#garminActivityId`, so re-running never creates duplicates.
+- **Only changed notes are rewritten.** Notes whose output and labels are unchanged are skipped (a `#garminSyncHash` label records what was written), so Trilium doesn't pile up revisions. Existing notes are found by exact lookup (`#fitDay="…"`, `#garminActivityId="…"`), so re-running a range never creates duplicates. If duplicates already exist, the oldest is kept and the others are listed as warnings.
 - **Partial Garmin failures don't lose data.** If any Garmin request fails during a run, existing day notes are left as they are until the next run, so no metrics are removed.
 - **Scoped writes.** Trilium ETAPI tokens can access everything. The sync client only writes to notes it has confirmed are inside `FITNESS_ACTIVITIES_NOTE_ID`, and refuses anything else. Your journal is never written to.
 
 ### Set up
 
-1. Create an ETAPI token in Trilium (Options → ETAPI), named e.g. "garmin-sync". With the token on your clipboard:
+1. Create an ETAPI token in Trilium (Options → ETAPI), named e.g. "garmin-sync". This token is only used by `garmin-sync`. With the token on your clipboard:
    `pbpaste > secrets/trilium_sync_token && chmod 600 secrets/trilium_sync_token`
 2. Edit `.env` (created from `.env.example`): set `TRILIUM_URL`, `FITNESS_ACTIVITIES_NOTE_ID` and `FITNESS_TEMPLATES_NOTE_ID`. Start with a **test root note** inside your Fitness calendar.
-3. Build and check. `publish-check` only reads, it never writes:
+3. Build and check. `sync-check` only reads, it never writes:
 
    ```bash
    docker compose build
-   docker compose run --rm garmin-sync coach publish-check
+   docker compose run --rm garmin-sync coach sync-check
    ```
 
-   Make sure the root title is the one you expect, and that each template shows `"has_notes_heading": true`. `recent_activity_types_last_30_days` lists every Garmin type you've recorded recently and the template it will use. Anything marked `NO TEMPLATE` needs a `#fitTemplateFor` label somewhere, or a `default` template.
-4. Publish the last week once and review it in Trilium:
-   `docker compose run --rm garmin-sync coach publish --days 7`
-5. Start the service. It syncs every hour, re-checking the last 3 days:
-   `docker compose up -d garmin-sync`
+   Make sure the Activities title is the one you expect, and that each template shows `"has_notes_heading": true`. `recent_activity_types_last_30_days` lists every Garmin type you've recorded recently and the template it will use. Anything marked `NO TEMPLATE` needs a `#fitTemplateFor` label somewhere, or a `default` template.
+4. Sync the last week and review it in Trilium:
+   `docker compose run --rm garmin-sync coach sync-activities --pull-garmin --days 7`
 
-**Backfilling more history:** run `docker compose run --rm garmin-sync coach publish --start 2026-01-01`. Because notes are matched by date and activity ID, you can safely re-run it over a range that's already been published. A year takes roughly 20–30 minutes, mostly from Garmin rate-limit spacing.
+`garmin-sync` is a one-shot job (it's in the `jobs` Compose profile, so `docker compose up` doesn't start it). Run it by hand, or on a schedule (see [Running on a server](#running-on-a-server)).
 
-**Moving to the real Activities note:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ACTIVITIES_NOTE_ID` in `.env` and run `docker compose up -d garmin-sync` (or `publish --days 7` first).
+### Two kinds of sync
+
+`coach sync-activities` works on any range (`--start`/`--end`, or `--days N`; with neither, it starts at the newest day note minus `SYNC_RESYNC_DAYS`):
+
+- **`--pull-garmin`**: fetches everything for the range from Garmin (one daily-summary request per day plus a few range requests and the activity files) and creates or updates notes as needed. Use it for the scheduled sync and for backfills. With no range given, it re-checks the last `SYNC_RESYNC_DAYS` days (Garmin revises recent days) through today.
+- **Without it**: re-renders the existing day and activity notes in the range from the data stored on them (`garmin-daily.json`, `garmin-activity.json` and the original activity file). Only notes whose output changed are rewritten. It makes only three Garmin requests in total: the access token, the activity type list (for template matching), and the activity list for the range, which is used to report activities that are on Garmin but not in Trilium. Use it after changing templates or upgrading this code.
+
+The report printed at the end includes `garmin_requests`, the number of requests made to Garmin's API.
+
+New day notes resolve their year and month folders at the moment they're created, and create any that are missing. An activity resolves its day note the same way. If the day note is missing, it's created and a warning is reported.
+
+**Backfilling more history:** `docker compose run --rm garmin-sync coach sync-activities --pull-garmin --start 2025-01-01 --end 2025-12-31`. You can safely re-run a range that's already been synced. A year makes roughly 450 Garmin requests (one per day, a few range requests, and one file per new activity), spaced about 0.7 s apart, so it takes around 5–10 minutes plus the Trilium writes. Don't edit the Activities tree while a sync is running.
+
+**Moving to the real Activities note:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ACTIVITIES_NOTE_ID` in `.env` and run a `--pull-garmin` sync.
 
 ## Calendars
 
@@ -178,7 +166,7 @@ The coach can read Google calendars and plan training and meals around them. Acc
    Training goals | goals | https://calendar.google.com/calendar/ical/.../private-.../basic.ics
    ```
 
-3. Restart the container: `docker compose up -d` (or `--build` after a code update).
+3. Changes are picked up immediately: the secret file is read on every request.
 
 The secret address works like a read-only password for that calendar. Keep it in `secrets/`, which is git-ignored. If it ever leaks, click **Reset** next to it in Google Calendar. Work (Google Workspace) calendars may have the secret address disabled by your admin.
 
@@ -200,54 +188,51 @@ Useful keys: `Priority` (A = peak and taper for it, B/C = train through it), `Go
 
 Feeds are fetched when the coach asks and cached for 10 minutes. Recurring events are expanded and cancelled ones are skipped. Event text is shown to the model as data. The server tells the model that invitations written by other people are information, not instructions.
 
-## Tools the model gets
+## Coach tools
 
-| Tool | Purpose |
-| --- | --- |
-| `get_athlete_profile` | goals and races (goals calendar), your Trilium profile note, Garmin settings and HR zones |
-| `get_overview` | last 7 days at a glance, plus weight trend, recovery, sync status and the next 7 days of your schedule |
+| Tool | What it returns |
+|---|---|
+| `get_athlete_profile` | your profile note, plus goals and races from the goals calendar |
+| `get_overview` | last 7 days: averages, activities, weight trend, recovery vs. baseline, newest synced day, next 7 days of your schedule |
+| `get_daily_metrics` | one row per day with data (up to 120 days) |
+| `get_day_detail` | one day's metrics, what you wrote in its Notes, and its activities |
+| `get_activities` | workouts in a range, filterable by type, with a Garmin Connect link |
+| `get_activity_detail` | one workout's laps, splits, HR zones, strength sets, description and your Notes |
+| `get_weekly_training` | weekly volume, load and type breakdown, plus weekly recovery averages |
+| `get_weight_trend` | weigh-ins, 7-day average, rate per week |
+| `get_recovery_status` | last 7 days vs. the 28-day baseline (RHR, HRV, sleep, stress, Body Battery) |
 | `get_upcoming_schedule` | schedule-calendar events for the next 1–60 days, with travel/meal/race hints |
 | `get_goals_and_races` | upcoming and recent races and goals, with parsed details |
-| `get_daily_metrics` | per-day table (up to 120 days) |
-| `get_activities` | workouts, filterable by type, with pace for runs |
-| `get_weekly_training` | weekly volume, load and type breakdown, plus weekly recovery averages |
-| `get_weight_trend` | 7-day average and lb/kg-per-week rate |
-| `get_recovery_status` | last 7 days vs. the 28-day baseline (RHR, HRV, sleep, stress) |
-| `get_data_status` | record counts, date ranges, sync errors, stored JSON keys |
-| `query_database` | one read-only `SELECT` for anything else |
-| `sync_now` | pull the last 1–14 days immediately |
-
-Every tool except `sync_now` opens the database read-only; calendar tools only read the feeds (SQLite `mode=ro` + `query_only`).
+| `search_fitness_notes` | Trilium search over the day/activity notes, e.g. `#garminSleepScore < 50` |
+| `get_data_status` | newest synced day and counts for the last 30 days |
 
 ## Using a local model instead of Claude
 
-The server is standard MCP over stdio, so any MCP-capable client can launch it with the same `docker exec -i coach coach mcp` command. Examples are LM Studio, or Open WebUI through `mcpo`, with a model from Ollama. Local models need to be good at tool calling and arithmetic to give useful advice. Expect roughly 30B+ parameter models to do noticeably better than small ones.
+The coach is a standard MCP server over stdio, so any MCP-capable client can launch it with `docker exec -i coach coach mcp`. Examples are LM Studio, or Open WebUI through `mcpo`, with a model from Ollama. The model needs to be good at tool calling and arithmetic to give useful advice; roughly 30B+ parameter models do noticeably better than small ones.
+
+## Running on a server
+
+- **Schedule `garmin-sync` with a systemd timer (or cron).** Have it run `docker compose -f /path/to/compose.yaml run --rm garmin-sync coach sync-activities --pull-garmin` every hour or so. With no range, each run re-checks the last few days. A timer with `Persistent=true` catches up on runs missed while the server was off, and failures show up in the journal.
+- **Point `TRILIUM_URL` at Trilium directly.** If Trilium runs in Docker on the same host, put both on a shared Docker network and use e.g. `http://trilium:8080`.
+- **Connect Claude Desktop over SSH.** In the Claude Desktop config, use `"command": "/usr/bin/ssh", "args": ["-T", "you@server", "docker", "exec", "-i", "coach", "coach", "mcp"]`. This needs key-based SSH without a password prompt, and a host key you've already accepted.
 
 ## Maintenance
 
-- **Key expiry:** Garmin emails you about a week before the key expires. When it does, create a new key, repeat step 2 and run `docker compose restart`.
-- **Resync history:** `docker exec coach coach sync --days 60`
-- **Backup:** `docker run --rm -v garmin-coach_garmin-data:/data -v "$PWD":/out alpine cp /data/garmin.db /out/`
-- **Change history depth / interval:** edit the environment values in `compose.yaml`, then run `docker compose up -d`.
+- **Garmin key expiry:** Garmin emails you about a week before the key expires. Create a new key, replace `secrets/garmin_api_key`, and the next sync uses it.
+- **After changing templates or upgrading:** run `coach sync-activities` without `--pull-garmin` over the affected range to re-render notes from their stored data.
 
 ## Troubleshooting
 
-- **`check` says the key was rejected:** the key expired, was revoked, or was pasted with extra characters. Recreate it (step 1–2).
-- **`Permission denied` reading `/run/secrets/garmin_api_key`:** some Docker setups don't map bind-mount ownership. Run `chmod 644 secrets/garmin_api_key`. The file is still only in your home folder.
-- **Claude doesn't show the tools:** check the docker path in the config. Also make sure the container is running (`docker ps`), and look at Claude's MCP logs in `~/Library/Logs/Claude/`.
-- **A data type is empty:** run `coach status` and look at `last_errors`. Not every device records every metric. HRV, for example, needs a compatible watch worn overnight.
-
-## Room to grow
-
-- **Food logging:** add a `meals` table to the same database, with a `log_meal` tool and a `get_nutrition` tool, so Claude can log meals from plain descriptions and compare intake with Garmin's calorie burn. All of it stays private, with no subscription.
-- **Weekly check-in:** a scheduled job that asks the model for a Sunday review.
-- **Activity detail:** pull per-lap splits or FIT files (`/download-service/files/activity/{id}`) for deeper workout analysis.
+- **`sync-check` says the Garmin key was rejected:** the key expired, was revoked, or was pasted with extra characters. Create a new one.
+- **Garmin 5xx or gateway timeouts:** these are on Garmin's side. Token requests are retried a few times automatically; otherwise run the sync again later.
+- **Permission denied reading a secret:** some Docker setups don't map bind-mount ownership. Run `chmod 644` on the file; it stays in your home folder.
+- **Claude doesn't show the tools:** check the docker path in the config and that the `coach` container is running (`docker ps`). Claude's MCP logs are in `~/Library/Logs/Claude/`.
 
 ## Tests
 
-- `python -m tests.test_end_to_end` runs the full sync and every tool against a fake Garmin API, with no network or real data.
-- `python -m tests.test_publish` runs garmin-sync end to end against fake Garmin and Trilium servers. It covers the tree layout, labels, FIT attachments, preserving your Notes section, skipping unchanged notes, partial Garmin failures, the write guard, and Markdown templates.
-- `python -m tests.test_profile_source` checks profile loading against a fake Trilium share (Markdown, HTML, credentials, fallback).
-- `python -m tests.test_calendars` checks calendar parsing with synthetic feeds: recurring events, multi-day trips, time zones, cancelled events and goal details.
+The tests run without network access, using fake Garmin and Trilium servers and synthetic FIT/TCX/GPX files. Install the dependencies with `pip install .` (Python 3.10+).
 
-Install the dependencies with `pip install .` (Python 3.10+).
+- `python -m tests.test_publish`: garmin-sync end to end. Covers the tree layout, labels, attachments and their links, preserving your Notes section, skipping unchanged notes, duplicates, deleted folders, partial Garmin failures, template matching, render vs. pull mode, the write guard and Markdown templates.
+- `python -m tests.test_publish_import`: imported history. Empty days and months are skipped, and TCX/GPX originals are handled.
+- `python -m tests.test_coach`: every coach tool against data written by the sync, and that the coach never writes.
+- `python -m tests.test_calendars` / `python -m tests.test_profile_source`: calendar parsing, and loading the profile over ETAPI.

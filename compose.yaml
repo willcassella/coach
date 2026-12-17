@@ -4,21 +4,17 @@ services:
   coach:
     build: .
     image: coach:latest
-    container_name: coach   # Claude Desktop connects with `docker exec -i coach ...`
+    container_name: coach   # Claude Desktop connects with `docker exec -i coach coach mcp`
     restart: unless-stopped
+    init: true               # so `docker stop` is immediate (a PID-1 process ignores SIGTERM)
     environment:
       TZ: ${TZ:-America/Los_Angeles}
       TRILIUM_URL: ${TRILIUM_URL:-}
+      FITNESS_ACTIVITIES_NOTE_ID: ${FITNESS_ACTIVITIES_NOTE_ID:-}
       FITNESS_PROFILE_NOTE_ID: ${FITNESS_PROFILE_NOTE_ID:-}
-      GARMIN_BACKFILL_DAYS: "365"      # history to pull on first run
-      GARMIN_SYNC_INTERVAL_HOURS: "6"
-      GARMIN_RESYNC_DAYS: "7"          # recent days re-fetched each run (Garmin revises them)
     secrets:
-      - garmin_api_key
       - calendars
       - trilium_coach_token
-    volumes:
-      - garmin-data:/data
     # No ports are published: nothing in this container listens on the network.
     read_only: true
     tmpfs:
@@ -28,22 +24,22 @@ services:
     cap_drop: [ALL]
     mem_limit: 256m
 
-  # Publishes Garmin data to Trilium (see README: garmin-sync). Configure it in .env.
+  # Syncs Garmin data into Trilium (see README: garmin-sync). Configure it in .env.
   garmin-sync:
     build: .
     image: coach:latest
-    container_name: garmin-sync
-    restart: unless-stopped
-    command: ["coach", "publish-serve"]
+    # A one-shot job: run it with `docker compose run --rm garmin-sync coach sync-activities ...`,
+    # by hand or from a scheduler (e.g. a systemd timer on the server). `up` doesn't start it.
+    profiles: ["jobs"]
+    command: ["coach", "sync-activities", "--pull-garmin"]
     environment:
       TZ: ${TZ:-America/Los_Angeles}
       TRILIUM_URL: ${TRILIUM_URL:-}
       FITNESS_ACTIVITIES_NOTE_ID: ${FITNESS_ACTIVITIES_NOTE_ID:-}
       FITNESS_TEMPLATES_NOTE_ID: ${FITNESS_TEMPLATES_NOTE_ID:-}
       DISPLAY_UNITS: ${DISPLAY_UNITS:-imperial}
-      PUBLISH_INTERVAL_MINUTES: ${PUBLISH_INTERVAL_MINUTES:-60}
-      PUBLISH_INITIAL_DAYS: ${PUBLISH_INITIAL_DAYS:-7}
-      PUBLISH_RESYNC_DAYS: ${PUBLISH_RESYNC_DAYS:-3}
+      SYNC_INITIAL_DAYS: ${SYNC_INITIAL_DAYS:-7}
+      SYNC_RESYNC_DAYS: ${SYNC_RESYNC_DAYS:-3}
     secrets:
       - garmin_api_key
       - trilium_sync_token
@@ -65,6 +61,3 @@ secrets:
   calendars:
     file: ./secrets/calendars        # secret iCal addresses (see README: Calendars)
 
-volumes:
-  garmin-data:
-    name: garmin-coach_garmin-data   # keep the existing data from before the project rename
