@@ -20,8 +20,6 @@ class Settings:
     db_path: Path = Path(os.environ.get("GARMIN_DB_PATH", "/data/garmin.db"))
     api_key_file: Path = Path(os.environ.get("GARMIN_API_KEY_FILE", "/run/secrets/garmin_api_key"))
     base_url: str = os.environ.get("GARMIN_BASE_URL", "https://personal.connectapi.garmin.com").rstrip("/")
-    profile_path: Path = Path(os.environ.get("ATHLETE_PROFILE_PATH", "/config/athlete_profile.md"))
-    profile_url_file: Path = Path(os.environ.get("ATHLETE_PROFILE_URL_FILE", "/run/secrets/athlete_profile"))
     calendars_file: Path = Path(os.environ.get("GARMIN_CALENDARS_FILE", "/run/secrets/calendars"))
     backfill_days: int = _int("GARMIN_BACKFILL_DAYS", 365)
     resync_days: int = _int("GARMIN_RESYNC_DAYS", 7)
@@ -31,6 +29,8 @@ class Settings:
     # --- Trilium publishing (garmin-sync) -------------------------------------------
     trilium_url: str = os.environ.get("TRILIUM_URL", "").rstrip("/")
     trilium_sync_token_file: Path = Path(os.environ.get("TRILIUM_SYNC_TOKEN_FILE", "/run/secrets/trilium_sync_token"))
+    trilium_coach_token_file: Path = Path(os.environ.get("TRILIUM_COACH_TOKEN_FILE", "/run/secrets/trilium_coach_token"))
+    profile_note_id: str = os.environ.get("FITNESS_PROFILE_NOTE_ID", "").strip()
     activities_id: str = os.environ.get("FITNESS_ACTIVITIES_NOTE_ID", "").strip()
     # Folder of templates, matched by #fitTemplateFor=day | <Garmin activity type> | default.
     templates_id: str = (os.environ.get("FITNESS_TEMPLATES_NOTE_ID")

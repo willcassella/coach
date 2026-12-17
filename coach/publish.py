@@ -10,7 +10,8 @@ scores and sync bookkeeping (#garminActivityId, #garminSleepScore, #garminTraini
 built-ins we use on purpose (startDate/startTime/endDate/endTime, calendar:title, ~template) are
 unprefixed. Colours and icons come from the
 templates in FITNESS_TEMPLATES_NOTE_ID (see Templates).
-Notes are matched by #fitDay / #garminActivityId, so re-running never duplicates. A
+Existing notes are found by exact lookup (#fitDay="..." / #garminActivityId="..."), so re-running never
+duplicates. A
 #garminSyncHash label lets unchanged notes be skipped without rewriting (no revision noise).
 Everything from the "Notes" heading down is the user's and is never modified.
 """
@@ -538,6 +539,36 @@ class Publisher:
         return self._folder(f"{d:%Y-%m}", self.months, year, f"{d.month:02d} - {calendar.month_name[d.month]}",
                             tname("month"), d.month * 10)
 
+    # -------------------------------------------------------------- lookups
+    def _remember(self, index: dict, key: str, note: dict, kind: str) -> None:
+        """Index a note by key; if two notes share a key, keep the oldest and report the other."""
+        other = index.get(key)
+        if other is None or other["noteId"] == note["noteId"]:
+            index[key] = note
+            return
+        keep, extra = sorted((other, note), key=lambda n: (n.get("utcDateCreated") or "", n["noteId"]))
+        index[key] = keep
+        msg = (f"duplicate {kind} notes for {key}: keeping '{keep.get('title')}' [{keep['noteId']}], "
+               f"please delete '{extra.get('title')}' [{extra['noteId']}]")
+        if msg not in self.res.warnings:
+            self.res.warnings.append(msg)
+
+    def _day_note(self, d: str) -> dict | None:
+        """The day note for a date: from this run's cache, else an exact lookup."""
+        if d not in self.day_notes:
+            found = self._find_one(f'#{tname("day")}="{d}"', tname("day"), d, "day")
+            if found:
+                self.day_notes[d] = found
+        return self.day_notes.get(d)
+
+    def _find_one(self, query: str, label: str, key: str, kind: str) -> dict | None:
+        """Exact lookup of an existing note by its key (date or Garmin activity ID)."""
+        found: dict[str, dict] = {}
+        for n in self.tri.search(query):
+            if note_labels(n).get(label, {}).get("value") == key:
+                self._remember(found, key, n, kind)
+        return found.get(key)
+
     # -------------------------------------------------------------- template relation
     def _fix_template_relation(self, nid: str, attributes: list[dict], tpl: "Template") -> bool:
         """Ensure the note's own ~template relations are exactly [tpl]. Trilium can add others by
@@ -578,7 +609,9 @@ class Publisher:
         digest = _hash(generated, tl, title, tpl.note_id, RENDER_VERSION,
                        [(t, m, hashlib.sha256(b).hexdigest()) for t, m, b in attachments])
         tl[tname("syncHash")] = digest
-        if existing and note_labels(existing).get(tname("syncHash"), {}).get("value") == digest:
+        have_labels = note_labels(existing) if existing else {}
+        labels_intact = all(have_labels.get(k, {}).get("value") == v for k, v in tl.items())
+        if existing and labels_intact:
             if self._fix_template_relation(existing["noteId"], existing.get("attributes", []), tpl):
                 self.res.updated.append(f"{kind} {title} (template link)")
             else:
@@ -640,7 +673,7 @@ class Publisher:
         lbls.update({"startDate": d, "summaryTitle": day_summary_title(lbls),
                      "calendar:title": tname("summaryTitle")})
         title = f"{day.day:02d} - {calendar.day_name[day.weekday()]}"
-        existing = self.day_notes.get(d)
+        existing = self._day_note(d)
         parent = None if existing else self._month_folder(day)
         attach = [("garmin-daily.json", "application/json",
                    json.dumps(raw, indent=1, sort_keys=True, default=str).encode())] if raw else []
@@ -673,8 +706,13 @@ class Publisher:
         aid = str(a["activityId"])
         tpl, _ = self.templates.resolve(a)
         summary_hash = _hash(a, fitparse.PARSER_VERSION, RENDER_VERSION, tpl.note_id)
-        # Cheap check first: unchanged Garmin summary + same template -> skip without downloading anything.
-        if existing and note_labels(existing).get(tname("summaryHash"), {}).get("value") == summary_hash:
+        # Cheap check first: unchanged Garmin summary + same template + correct calendar placement ->
+        # skip without downloading anything.
+        have = note_labels(existing) if existing else {}
+        expected = activity_labels(a, None)
+        placed = all(have.get(k, {}).get("value") == expected.get(k)
+                     for k in ("startDate", "startTime", "endDate", "endTime"))
+        if existing and placed and have.get(tname("summaryHash"), {}).get("value") == summary_hash:
             if self._fix_template_relation(existing["noteId"], existing.get("attributes", []), tpl):
                 self.res.updated.append(f"activity {existing.get('title')} (template link)")
             else:
@@ -697,7 +735,7 @@ class Publisher:
         day_key = start.date().isoformat()
         parent = None
         if existing is None:
-            if day_key not in self.day_notes:
+            if not self._day_note(day_key):
                 self.publish_day(day_key, self.raw_days.get(day_key, {}))
             parent = self.day_notes[day_key]["noteId"]
         title = str(a.get("activityName") or lbls.get("activityType", "Activity").replace("_", " ").title())
@@ -718,12 +756,7 @@ class Publisher:
         log.info("Publishing %s -> %s to Trilium root %s", start, end, self.tri.root)
         self._load_folders()
         S, E = start.isoformat(), end.isoformat()
-        day_label = tname("day")
-        for n in self.tri.search(f'#{day_label} >= "{S}" and #{day_label} <= "{E}"'):
-            self.day_notes[note_labels(n)[day_label]["value"]] = n
         id_label = tname("activityId")
-        existing_acts = {note_labels(n)[id_label]["value"]: n for n in self.tri.search(
-            f'#{id_label} and #startDate >= "{(start - timedelta(days=1)).isoformat()}"')}
 
         days, failures = fetch_days(self.garmin, start, end)
         if failures:
@@ -733,8 +766,8 @@ class Publisher:
         for d, raw in days.items():
             if not raw or not day_has_data(day_labels(d, raw)):
                 continue  # nothing recorded that day (activity-only days get a note when the activity is published)
-            if failures and d in self.day_notes:
-                continue
+            if failures and self._day_note(d):
+                continue  # keep the existing note rather than overwrite it with partial data
             try:
                 self.publish_day(d, raw)
             except Exception as e:  # one bad day shouldn't stop the run
@@ -743,7 +776,8 @@ class Publisher:
 
         for a in fetch_activities(self.garmin, start, end):
             try:
-                self.publish_activity(a, existing_acts.get(str(a["activityId"])))
+                aid = str(a["activityId"])
+                self.publish_activity(a, self._find_one(f'#{id_label}="{aid}"', id_label, aid, "activity"))
             except Exception as e:
                 self.res.errors.append(f"activity {a.get('activityId')}: {type(e).__name__}: {e}")
                 log.exception("activity %s failed", a.get("activityId"))
@@ -802,7 +836,7 @@ def check(settings: Settings, recent_days: int = 30) -> dict:
 
     sample = []
     for label in (tname("day"), tname("activityId")):
-        for n in tri.search(f"#{label}", limit=4):
+        for n in tri.search(f"#{label}", limit=4, sample=True):
             links = [title_of(a["value"]) for a in n.get("attributes", [])
                      if a.get("type") == "relation" and a.get("name") == "template" and a.get("noteId") == n["noteId"]]
             sample.append({"note": n["title"], "kind": "day" if label == tname("day") else "activity",

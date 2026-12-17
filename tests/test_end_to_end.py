@@ -131,15 +131,14 @@ def main() -> None:
 
     tmp = Path(tempfile.mkdtemp())
     (tmp / "key").write_text(KEY + "\n")
-    (tmp / "profile.md").write_text("# Goals\n- Lose 10 lb\n")
     os.environ.update(GARMIN_DB_PATH=str(tmp / "g.db"), GARMIN_API_KEY_FILE=str(tmp / "key"),
                       GARMIN_BASE_URL=f"http://127.0.0.1:{srv.server_address[1]}",
-                      ATHLETE_PROFILE_PATH=str(tmp / "profile.md"), GARMIN_BACKFILL_DAYS="400",
+                      GARMIN_BACKFILL_DAYS="400",
                       GARMIN_REQUEST_DELAY="0")
 
-    from garmin_coach.config import Settings
-    from garmin_coach.sync import sync_once
-    from garmin_coach import db, queries
+    from coach.config import Settings
+    from coach.sync import sync_once
+    from coach import db, queries
 
     s = Settings()
     r1 = sync_once(s)
@@ -166,7 +165,7 @@ def main() -> None:
     assert any(w["by_type"].get("running") for w in wk["weeks"]), wk
     runs = queries.activities(conn, activity_type="run")
     assert runs["activities"][0]["pace_min_per_mi"] > 0
-    assert queries.profile(conn, s.profile_path)["garmin_settings"]["weight_kg"] == 88.0
+    assert queries.profile(conn, {"text": None, "source": None})["garmin_settings"]["weight_kg"] == 88.0
     assert queries.run_sql(conn, "SELECT kind, COUNT(*) FROM records GROUP BY kind")["rows"]
     for bad in ("DELETE FROM records", "SELECT 1; DROP TABLE records"):
         try:
@@ -181,7 +180,7 @@ def main() -> None:
         assert "readonly" in str(e).lower() or "query_only" in str(e).lower() or "read-only" in str(e).lower(), e
 
     # MCP layer: list and call tools through the server object.
-    from garmin_coach import mcp_server
+    from coach import mcp_server
 
     async def mcp_checks():
         tools = await mcp_server.mcp.list_tools()

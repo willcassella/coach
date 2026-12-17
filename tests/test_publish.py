@@ -72,7 +72,7 @@ class Garmin(tg.FakeGarmin):
 
 def settings(tmp: Path, garmin_url: str, tri_url: str, root: str, template: str | None,
              activity_templates: str = "act_tpls"):
-    from garmin_coach.config import Settings
+    from coach.config import Settings
     (tmp / "gkey").write_text(tg.KEY)
     (tmp / "ttoken").write_text(ft.TOKEN + "\n")
     return Settings(db_path=tmp / "unused.db", api_key_file=tmp / "gkey", base_url=garmin_url, request_delay=0,
@@ -118,13 +118,13 @@ def build_world(template_type="text"):
 
 
 def P_load(nid):
-    from garmin_coach.publish import Template
-    from garmin_coach.render import Format
+    from coach.publish import Template
+    from coach.render import Format
     return Template(nid, Format(), "<h2>Notes</h2>", nid)
 
 
 def L(store, n, name):
-    from garmin_coach.publish import tname
+    from coach.publish import tname
     return store.label(n, tname(name))
 
 
@@ -138,8 +138,8 @@ def main():
     gsrv = ThreadingHTTPServer(("127.0.0.1", 0), Garmin)
     threading.Thread(target=gsrv.serve_forever, daemon=True).start()
     gurl = f"http://127.0.0.1:{gsrv.server_address[1]}"
-    from garmin_coach.publish import publish_once, check
-    from garmin_coach.trilium import ScopeError, Trilium
+    from coach.publish import publish_once, check
+    from coach.trilium import ScopeError, Trilium
 
     # ------------------------------------------------------------ text template, first run
     store = build_world("text")
@@ -263,8 +263,8 @@ def main():
     store.notes["t_run2"]["parentNoteIds"] = ["root"]
 
     # ------------------------------------------------------------ no 'default' template -> no template
-    from garmin_coach.publish import Templates
-    from garmin_coach.trilium import Trilium as _T
+    from coach.publish import Templates
+    from coach.trilium import Trilium as _T
     store.notes["act_tpls"]["childNoteIds"].remove("t_def")
     store.notes["t_def"]["parentNoteIds"] = ["root"]
     t = Templates(_T(turl, ft.TOKEN, "fitness", read_only=True), "act_tpls", lambda nid: P_load(nid), None)
@@ -287,6 +287,32 @@ def main():
     # ------------------------------------------------------------ resume mode (no --days)
     r6 = publish_once(s)
     assert r6["start"] == (today - timedelta(days=3)).isoformat(), r6["start"]
+
+    # ------------------------------------------------------------ never duplicate an existing activity
+    def count(aid):
+        return sum(1 for n in store.notes.values() if store.label(n, "garminActivityId") == aid)
+    run_id = store.label(run, "garminActivityId")
+    # (a) its #startDate no longer matches the window search -> exact-ID lookup still finds it
+    sd = next(a for a in run["attributes"] if a["name"] == "startDate")
+    sd["value"] = "2001-01-01"
+    publish_once(s, days=7)
+    assert count(run_id) == 1, "an activity with a mismatched #startDate must not be duplicated"
+    assert store.label(run, "startDate") != "2001-01-01", "and its labels are corrected"
+    # (b) a duplicate already exists -> one note is kept and updated, the other reported, nothing new created
+    dup = store.add("dupnote", run["title"], run["parentNoteIds"][0], run["content"],
+                    attrs=[("label", "garminActivityId", run_id), ("label", "startDate", store.label(run, "startDate"))])
+    r_dup = publish_once(s, days=7)
+    assert count(run_id) == 2 and any("duplicate activity notes for " + run_id in w for w in r_dup["warnings"]), \
+        r_dup["warnings"]
+    store.notes[dup["parentNoteIds"][0]]["childNoteIds"].remove("dupnote")
+    del store.notes["dupnote"]
+    # (c) a search that hits the limit raises instead of returning truncated results
+    from coach.trilium import Trilium as _T2, TriliumError as _TE
+    try:
+        _T2(turl, ft.TOKEN, "fitness").search("#garminActivityId", limit=2)
+        raise AssertionError("truncated search was accepted")
+    except _TE:
+        pass
 
     # ------------------------------------------------------------ scope guard
     tri = Trilium(turl, ft.TOKEN, "fitness")

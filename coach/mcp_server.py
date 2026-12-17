@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
 from . import calendars, db, queries
+from .profile_source import load_profile
 from .config import settings
 
 log = logging.getLogger(__name__)
@@ -43,14 +44,14 @@ advice: recommend a clinician for pain, injury, medical conditions, or aggressiv
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
-mcp = MCPServer(name="garmin-coach", instructions=INSTRUCTIONS)
+mcp = MCPServer(name="coach", instructions=INSTRUCTIONS)
 
 
 @contextmanager
 def _db() -> Iterator[sqlite3.Connection]:
     if not settings.db_path.exists():
         raise RuntimeError("No data yet - the sync service hasn't created the database. "
-                           "Check `docker compose logs garmin-coach`.")
+                           "Check `docker compose logs coach`.")
     conn = db.connect(settings.db_path, read_only=True)
     try:
         yield conn
@@ -61,10 +62,10 @@ def _db() -> Iterator[sqlite3.Connection]:
 @mcp.tool(annotations=READ_ONLY)
 def get_athlete_profile() -> dict:
     """The user's goals and races (from their goals calendar), preferences, injuries and equipment
-    (from their profile note in Trilium, or the local fallback file), plus Garmin profile settings (age, height, lactate threshold, units)
+    (from their profile note in Trilium), plus Garmin profile settings (age, height, lactate threshold, units)
     and heart-rate zones. Call this first."""
     with _db() as conn:
-        out = queries.profile(conn, settings.profile_path, settings.profile_url_file)
+        out = queries.profile(conn, load_profile(settings))
     out["goals_and_races"] = calendars.goals_and_races(settings.calendars_file)
     return out
 

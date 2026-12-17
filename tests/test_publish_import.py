@@ -76,7 +76,7 @@ def main():
     tmp = Path(tempfile.mkdtemp())
     s = tp.settings(tmp, f"http://127.0.0.1:{gsrv.server_address[1]}",
                     f"http://127.0.0.1:{tsrv.server_address[1]}", "fitness", None)
-    from garmin_coach.publish import publish_once
+    from coach.publish import publish_once
 
     r = publish_once(s, date(2020, 3, 1), date(2020, 4, 30))
     print("publish:", r["created"], "warnings:", r["warnings"], "errors:", r["errors"])
@@ -103,7 +103,7 @@ def main():
     assert "45.500000,-122.600000" in run["content"], "location shown in the summary"
 
     # A degenerate GPX (one point, no HR) must not break publishing.
-    from garmin_coach import fitparse
+    from coach import fitparse
     tiny = fitparse.analyse(walk_gpx(datetime(2020, 1, 1, tzinfo=timezone.utc)), "gpx")
     assert tiny["start_position"] == [45.5, -122.6] and tiny["splits"] == [], tiny
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import icalendar
 
-from garmin_coach import calendars
+from coach import calendars
 
 T = date.today()
 

@@ -100,12 +100,18 @@ class Trilium:
         out = self._call("GET", f"/notes/{note_id}/content")
         return out if isinstance(out, str) else json.dumps(out)
 
-    def search(self, query: str, limit: int = 1000, ancestor: str | None = None) -> list[dict]:
-        """Search restricted to the root's subtree (or `ancestor`, which must be inside it)."""
+    def search(self, query: str, limit: int = 1000, ancestor: str | None = None,
+               sample: bool = False) -> list[dict]:
+        """Search restricted to the root's subtree (or `ancestor`, which must be inside it).
+        Raises if the result count reaches `limit`, unless `sample` (a deliberately partial look)."""
         res = self._call("GET", "/notes", params={
             "search": query, "ancestorNoteId": ancestor or self.root, "limit": limit,
             "fastSearch": "false", "includeArchivedNotes": "true"})
         results = (res or {}).get("results", [])
+        if len(results) >= limit and not sample:
+            # Trilium silently truncates at `limit`; acting on partial results would create duplicates.
+            raise TriliumError(0, "GET", "/notes", f"search returned {len(results)} results (the limit) for "
+                               f"{query!r}; refusing to continue with possibly truncated results")
         return self._mark(results)
 
     def search_elsewhere(self, query: str, ancestor: str, limit: int = 1000) -> list[dict]:

@@ -1,5 +1,5 @@
 [project]
-name = "garmin-coach"
+name = "coach"
 version = "1.0.0"
 description = "Self-hosted Garmin Connect Personal API sync + MCP server for an AI coach"
 requires-python = ">=3.10"
@@ -11,11 +11,11 @@ dependencies = [
 ]
 
 [project.scripts]
-garmin-coach = "garmin_coach.__main__:main"
+coach = "coach.__main__:main"
 
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["garmin_coach"]
+packages = ["coach"]

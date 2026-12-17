@@ -1,4 +1,4 @@
-# garmin-coach
+# coach
 
 A self-hosted bridge between your Garmin data and an AI coach.
 
@@ -49,14 +49,14 @@ pbpaste > secrets/garmin_api_key && chmod 600 secrets/garmin_api_key
 ```
 
 ### 3. Point it at your athlete profile
+The profile holds your preferences, nutrition and health notes; goals come from the goals calendar. The coach reads it from Trilium over ETAPI, with its own token, which it only uses for reading:
 
-The profile holds your preferences, nutrition and health notes; goals come from the goals calendar. It's read from a **Trilium shared note**, so you can edit it in Trilium:
+1. Create an ETAPI token in Trilium (Options → ETAPI), named e.g. "coach". With the token on your clipboard:
+   `pbpaste > secrets/trilium_coach_token && chmod 600 secrets/trilium_coach_token`
+2. Set `FITNESS_PROFILE_NOTE_ID` in `.env` to the profile note's ID (Note Info in Trilium).
+3. Check what the coach will see: `docker exec coach coach profile`
 
-1. Share the note in Trilium and copy its share URL. Use the raw form (append `?raw`, or add the `#shareRaw` label) so Trilium returns the note content instead of a web page.
-2. Put the URL on the first line of `secrets/athlete_profile`. If the note has `#shareCredentials="user:pass"`, put `user:pass` on the second line.
-3. Check what the coach will see: `docker exec garmin-coach garmin-coach profile`
-
-Markdown and Trilium rich-text (HTML) notes both work; HTML is converted to Markdown-style text. Edits show up within 5 minutes. If Trilium can't be reached (e.g. you're off your tailnet), the coach falls back to `config/athlete_profile.md` and is told the fallback may be stale.
+Markdown and Trilium rich-text (HTML) notes both work; HTML is converted to Markdown-style text. Edits are picked up immediately. If Trilium can't be reached, the coach is told so and asks you directly.
 
 ### 3b. Connect your calendars (optional)
 
@@ -66,9 +66,9 @@ See [Calendars](#calendars). Skip for now if you like, but `secrets/calendars` m
 
 ```bash
 docker compose up -d --build
-docker exec garmin-coach garmin-coach check      # "OK - Garmin accepted the API key."
-docker compose logs -f garmin-coach              # watch the first backfill
-docker exec garmin-coach garmin-coach status     # what's in the database
+docker exec coach coach check      # "OK - Garmin accepted the API key."
+docker compose logs -f coach              # watch the first backfill
+docker exec coach coach status     # what's in the database
 ```
 
 ### 5. Connect Claude Desktop
@@ -77,9 +77,9 @@ Open Claude Desktop → **Settings → Developer → Edit Config**, add the foll
 ```json
 {
   "mcpServers": {
-    "garmin-coach": {
+    "coach": {
       "command": "/usr/local/bin/docker",
-      "args": ["exec", "-i", "garmin-coach", "garmin-coach", "mcp"]
+      "args": ["exec", "-i", "coach", "coach", "mcp"]
     }
   }
 }
@@ -87,7 +87,7 @@ Open Claude Desktop → **Settings → Developer → Edit Config**, add the foll
 
 Run `which docker` and use the full path it prints. Claude Desktop doesn't use your shell's PATH. With Colima/Homebrew the path is often `/opt/homebrew/bin/docker`.
 
-To try it, start a chat with *"Use garmin-coach: look at my last 4 weeks and plan next week's training and meals."*
+To try it, start a chat with *"Use coach: look at my last 4 weeks and plan next week's training and meals."*
 
 For best results, create a Claude **Project** for coaching so your conversations stay in one place.
 
@@ -146,16 +146,16 @@ Fitness
 
    ```bash
    docker compose build
-   docker compose run --rm garmin-sync garmin-coach publish-check
+   docker compose run --rm garmin-sync coach publish-check
    ```
 
    Make sure the root title is the one you expect, and that each template shows `"has_notes_heading": true`. `recent_activity_types_last_30_days` lists every Garmin type you've recorded recently and the template it will use. Anything marked `NO TEMPLATE` needs a `#fitTemplateFor` label somewhere, or a `default` template.
 4. Publish the last week once and review it in Trilium:
-   `docker compose run --rm garmin-sync garmin-coach publish --days 7`
+   `docker compose run --rm garmin-sync coach publish --days 7`
 5. Start the service. It syncs every hour, re-checking the last 3 days:
    `docker compose up -d garmin-sync`
 
-**Backfilling more history:** run `docker compose run --rm garmin-sync garmin-coach publish --start 2026-01-01`. Because notes are matched by date and activity ID, you can safely re-run it over a range that's already been published. A year takes roughly 20–30 minutes, mostly from Garmin rate-limit spacing.
+**Backfilling more history:** run `docker compose run --rm garmin-sync coach publish --start 2026-01-01`. Because notes are matched by date and activity ID, you can safely re-run it over a range that's already been published. A year takes roughly 20–30 minutes, mostly from Garmin rate-limit spacing.
 
 **Moving to the real Activities note:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ACTIVITIES_NOTE_ID` in `.env` and run `docker compose up -d garmin-sync` (or `publish --days 7` first).
 
@@ -166,7 +166,7 @@ The coach can read Google calendars and plan training and meals around them. Acc
 | Role | Use it for | What the coach does with it |
 |---|---|---|
 | `schedule` | your main calendar: travel, dinners, work trips | fits workouts and meals around them (hotel-gym sessions, harder training earlier on dinner days, etc.) |
-| `goals` | a dedicated "Training goals" calendar | treats events as races and goals; replaces the Goals section of `athlete_profile.md` |
+| `goals` | a dedicated "Training goals" calendar | treats events as races and goals; replaces a Goals section in your profile note |
 
 **Set up:**
 
@@ -196,7 +196,7 @@ Description:  Goal: 175 lb
               Type: weight
 ```
 
-Useful keys: `Priority` (A = peak and taper for it, B/C = train through it), `Goal`, `Distance`, `Type`. After a race, add `Result: 1:43:52` so the coach can see how it went. Once your goals live in the calendar, delete the Goals section from `athlete_profile.md` and keep that file for preferences, nutrition and health notes.
+Useful keys: `Priority` (A = peak and taper for it, B/C = train through it), `Goal`, `Distance`, `Type`. After a race, add `Result: 1:43:52` so the coach can see how it went. Once your goals live in the calendar, remove any Goals section from your profile note and keep it for preferences, nutrition and health notes.
 
 Feeds are fetched when the coach asks and cached for 10 minutes. Recurring events are expanded and cancelled ones are skipped. Event text is shown to the model as data. The server tells the model that invitations written by other people are information, not instructions.
 
@@ -204,7 +204,7 @@ Feeds are fetched when the coach asks and cached for 10 minutes. Recurring event
 
 | Tool | Purpose |
 | --- | --- |
-| `get_athlete_profile` | goals and races (goals calendar), your profile file, Garmin settings and HR zones |
+| `get_athlete_profile` | goals and races (goals calendar), your Trilium profile note, Garmin settings and HR zones |
 | `get_overview` | last 7 days at a glance, plus weight trend, recovery, sync status and the next 7 days of your schedule |
 | `get_upcoming_schedule` | schedule-calendar events for the next 1–60 days, with travel/meal/race hints |
 | `get_goals_and_races` | upcoming and recent races and goals, with parsed details |
@@ -221,12 +221,12 @@ Every tool except `sync_now` opens the database read-only; calendar tools only r
 
 ## Using a local model instead of Claude
 
-The server is standard MCP over stdio, so any MCP-capable client can launch it with the same `docker exec -i garmin-coach garmin-coach mcp` command. Examples are LM Studio, or Open WebUI through `mcpo`, with a model from Ollama. Local models need to be good at tool calling and arithmetic to give useful advice. Expect roughly 30B+ parameter models to do noticeably better than small ones.
+The server is standard MCP over stdio, so any MCP-capable client can launch it with the same `docker exec -i coach coach mcp` command. Examples are LM Studio, or Open WebUI through `mcpo`, with a model from Ollama. Local models need to be good at tool calling and arithmetic to give useful advice. Expect roughly 30B+ parameter models to do noticeably better than small ones.
 
 ## Maintenance
 
 - **Key expiry:** Garmin emails you about a week before the key expires. When it does, create a new key, repeat step 2 and run `docker compose restart`.
-- **Resync history:** `docker exec garmin-coach garmin-coach sync --days 60`
+- **Resync history:** `docker exec coach coach sync --days 60`
 - **Backup:** `docker run --rm -v garmin-coach_garmin-data:/data -v "$PWD":/out alpine cp /data/garmin.db /out/`
 - **Change history depth / interval:** edit the environment values in `compose.yaml`, then run `docker compose up -d`.
 
@@ -235,7 +235,7 @@ The server is standard MCP over stdio, so any MCP-capable client can launch it w
 - **`check` says the key was rejected:** the key expired, was revoked, or was pasted with extra characters. Recreate it (step 1–2).
 - **`Permission denied` reading `/run/secrets/garmin_api_key`:** some Docker setups don't map bind-mount ownership. Run `chmod 644 secrets/garmin_api_key`. The file is still only in your home folder.
 - **Claude doesn't show the tools:** check the docker path in the config. Also make sure the container is running (`docker ps`), and look at Claude's MCP logs in `~/Library/Logs/Claude/`.
-- **A data type is empty:** run `garmin-coach status` and look at `last_errors`. Not every device records every metric. HRV, for example, needs a compatible watch worn overnight.
+- **A data type is empty:** run `coach status` and look at `last_errors`. Not every device records every metric. HRV, for example, needs a compatible watch worn overnight.
 
 ## Room to grow
 

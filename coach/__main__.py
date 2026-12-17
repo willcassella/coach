@@ -1,4 +1,4 @@
-"""Command line: garmin-coach {serve|sync|check|status|publish|publish-serve|publish-check|profile|mcp}"""
+"""Command line: coach {serve|sync|check|status|publish|publish-serve|publish-check|profile|mcp}"""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ def main() -> None:
     # Logs go to stderr: stdout is reserved for the MCP protocol.
     logging.basicConfig(stream=sys.stderr, level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    p = argparse.ArgumentParser(prog="garmin-coach")
+    p = argparse.ArgumentParser(prog="coach")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("serve", help="Sync now, then every GARMIN_SYNC_INTERVAL_HOURS (container default)")
     s = sub.add_parser("sync", help="Run one sync and exit")
@@ -59,8 +59,8 @@ def main() -> None:
         print(json.dumps(check(settings), indent=2))
     elif args.cmd == "profile":
         from .profile_source import load_profile
-        res = load_profile(settings.profile_url_file, settings.profile_path)
-        print(f"source: {res['source']}", file=sys.stderr)
+        res = load_profile(settings)
+        print(f"source: {res['source']} ({res.get('title')})", file=sys.stderr)
         if res.get("warning"):
             print(f"warning: {res['warning']}", file=sys.stderr)
         print(res["text"] or "")

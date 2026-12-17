@@ -66,7 +66,7 @@ def _fetch(url: str) -> icalendar.Calendar:
     hit = _cache.get(url)
     if hit and time.time() - hit[0] < CACHE_SECONDS:
         return hit[1]
-    req = urllib.request.Request(url, headers={"User-Agent": "garmin-coach/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "coach/1.0"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         cal = icalendar.Calendar.from_ical(resp.read())
     _cache[url] = (time.time(), cal)

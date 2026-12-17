@@ -18,7 +18,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
-USER_AGENT = "garmin-coach/1.0 (personal use)"
+USER_AGENT = "coach/1.0 (personal use)"
 
 
 class GarminApiError(RuntimeError):

@@ -1,21 +1,24 @@
+name: coach
+
 services:
-  garmin-coach:
+  coach:
     build: .
-    image: garmin-coach:latest
-    container_name: garmin-coach   # Claude Desktop connects with `docker exec -i garmin-coach ...`
+    image: coach:latest
+    container_name: coach   # Claude Desktop connects with `docker exec -i coach ...`
     restart: unless-stopped
     environment:
-      TZ: America/Los_Angeles
+      TZ: ${TZ:-America/Los_Angeles}
+      TRILIUM_URL: ${TRILIUM_URL:-}
+      FITNESS_PROFILE_NOTE_ID: ${FITNESS_PROFILE_NOTE_ID:-}
       GARMIN_BACKFILL_DAYS: "365"      # history to pull on first run
       GARMIN_SYNC_INTERVAL_HOURS: "6"
       GARMIN_RESYNC_DAYS: "7"          # recent days re-fetched each run (Garmin revises them)
     secrets:
       - garmin_api_key
       - calendars
-      - athlete_profile
+      - trilium_coach_token
     volumes:
       - garmin-data:/data
-      - ./config:/config:ro            # athlete_profile.md = fallback if Trilium is unreachable
     # No ports are published: nothing in this container listens on the network.
     read_only: true
     tmpfs:
@@ -28,10 +31,10 @@ services:
   # Publishes Garmin data to Trilium (see README: garmin-sync). Configure it in .env.
   garmin-sync:
     build: .
-    image: garmin-coach:latest
+    image: coach:latest
     container_name: garmin-sync
     restart: unless-stopped
-    command: ["garmin-coach", "publish-serve"]
+    command: ["coach", "publish-serve"]
     environment:
       TZ: ${TZ:-America/Los_Angeles}
       TRILIUM_URL: ${TRILIUM_URL:-}
@@ -57,10 +60,11 @@ secrets:
     file: ./secrets/trilium_sync_token   # ETAPI token used only by garmin-sync
   garmin_api_key:
     file: ./secrets/garmin_api_key
-  athlete_profile:
-    file: ./secrets/athlete_profile  # Trilium share URL (+ optional user:pass line)
+  trilium_coach_token:
+    file: ./secrets/trilium_coach_token  # ETAPI token used (read-only) by the coach
   calendars:
     file: ./secrets/calendars        # secret iCal addresses (see README: Calendars)
 
 volumes:
   garmin-data:
+    name: garmin-coach_garmin-data   # keep the existing data from before the project rename
