@@ -81,6 +81,7 @@ Activities
             └── Strength        activity note: sets / reps / weight from the FIT file
 ```
 
+- **You can rename activity notes.** The sync remembers the Garmin name it last wrote (`#garminName`); if the note's title no longer matches it, the title is yours and is never changed. Otherwise a rename in Garmin Connect carries over on the next `--pull-garmin`. To hand a title back to the sync, rename the note to its `#garminName`.
 - **Everything is metric**, close to what Garmin reports (it sends metres, seconds, grams and m/s): km, kg, min/km, km/h, metres, ml. Splits are per kilometre. The coach converts to your preferred units when it talks to you, following your profile note.
 - **Labels hold the data, in two namespaces**, so they can never collide with Trilium's built-in attributes:
   - `#fit…` is general fitness data: `#fitDay`, `#fitSteps`, `#fitRestingHr`, `#fitHrvLastNight` (ms), `#fitSleepHours`, `#fitWeightKg`, `#fitVo2max`, `#fitActivityType`, `#fitDistanceKm`, `#fitAvgPaceMinPerKm`, `#fitAvgHr`, `#fitZone2Min`, `#fitHrDecouplingPct`, `#fitStartLoc`, `#fitEndLoc` and so on.
@@ -111,6 +112,8 @@ Activities
   - Other formats are attached as-is, with a note that detailed analysis isn't available.
 - **Start and end locations.** `#fitStartLoc` and `#fitEndLoc` hold `"lat,lon"` in decimal degrees, from Garmin's activity summary or, failing that, the original file.
 - **Attachments.** Each note gets the raw Garmin data (`garmin-daily.json` / `garmin-activity.json`). Activity notes also get the original file (FIT, TCX or GPX), including the full GPS track.
+- **Your own attachments are safe.** The sync's attachments are the ones linked under **Files** above "Notes"; that list is how it knows which are its own (it also keeps Trilium from erasing them). Anything else on the note is yours, whatever its name or type: the sync never reads, analyses, replaces or lists it. Link your own files from your Notes section so Trilium doesn't erase them after 30 days. You can rename the sync's attachments; they're updated by ID.
+- **Deleted attachments come back.** If the original file is gone, a render says so and marks the activity, and the next `--pull-garmin` downloads it again. If a note links none of its attachments (very old notes), the sync takes over `garmin-*.json` and a single FIT/TCX/GPX file by name, and refuses with an error if there's more than one candidate.
 - **Only changed notes are rewritten.** Notes whose output and labels are unchanged are skipped (a `#garminSyncHash` label records what was written), so Trilium doesn't pile up revisions. Existing notes are found by exact lookup (`#fitDay="…"`, `#garminActivityId="…"`), so re-running a range never creates duplicates. If duplicates already exist, the oldest is kept and the others are listed as warnings.
 - **Partial Garmin failures don't lose data.** If any Garmin request fails during a run, existing day notes are left as they are until the next run, so no metrics are removed.
 - **Scoped writes.** Trilium ETAPI tokens can access everything. The sync client only writes to notes it has confirmed are inside `FITNESS_ACTIVITIES_NOTE_ID`, and refuses anything else. Your journal is never written to.
@@ -242,7 +245,7 @@ The coach is a standard MCP server over stdio, so any MCP-capable client can lau
 
 The tests run without network access, using fake Garmin and Trilium servers and synthetic FIT/TCX/GPX files. Install the dependencies with `pip install .` (Python 3.10+).
 
-- `python -m tests.test_sync`: the sync end to end. Covers the tree layout, labels, attachments and their links, preserving your Notes section, skipping unchanged notes, duplicates, deleted folders, partial Garmin failures, template matching, render vs. pull mode, the write guard and Markdown templates.
+- `python -m tests.test_sync`: the sync end to end. Covers the tree layout, labels, attachments and their links (which ones are the sync's, your own files, renamed and deleted ones), preserving your Notes section, skipping unchanged notes, duplicates, deleted folders, partial Garmin failures, template matching, render vs. pull mode, the write guard and Markdown templates.
 - `python -m tests.test_sync_import`: imported history. Empty days and months are skipped, and TCX/GPX originals are handled.
 - `python -m tests.test_coach`: every coach tool against data written by the sync, and that the coach never writes.
 - `python -m tests.test_calendars` / `python -m tests.test_profile`: calendar parsing, and loading the profile over ETAPI.

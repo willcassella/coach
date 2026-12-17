@@ -18,17 +18,15 @@ from .. import activity_files
 from ..config import Settings
 from ..garmin import GarminApiError, GarminPersonalApi
 from .client import Trilium, TriliumError, attachment_href, labels as note_labels
+from .files import JSON_MIME, ORIGINAL, SUMMARY, AmbiguousFiles, NoteFiles, owned_files
 from .content import activity_doc, activity_labels, day_doc, day_labels, day_summary_title
 from . import labels as _labels
 from .labels import (ACTIVITY_LABELS, DAY_LABELS, RETIRED_ACTIVITY_LABELS, RETIRED_DAY_LABELS, _hash, tname,
                      to_trilium)
-from .render import Doc, Format, merge, user_section_from_template
+from .render import Doc, Format, Link, merge, user_section_from_template
 from .templates import NO_TEMPLATE, Template, Templates
 
 log = logging.getLogger(__name__)
-
-ORIGINAL_EXTS = (".fit", ".tcx", ".gpx", ".bin")
-
 
 @dataclass
 class Result:
@@ -56,6 +54,7 @@ class Publisher:
         self.day_tpl = self.templates.day
         self.res.warnings += self.templates.conflicts
         self.raw_days: dict[str, dict] = {}
+        self._files: dict[str, NoteFiles] = {}   # per note, while it's being published
 
     def load_template(self, note_id: str | None) -> Template:
         if not note_id:
@@ -104,8 +103,21 @@ class Publisher:
         """The day note for a date, looked up now (no caching across the run)."""
         return self._find_one(f'#{tname("day")}="{d}"', tname("day"), d, "day")
 
-    def _json_attachment(self, note_id: str, title: str) -> Any:
-        att = next((a for a in self.tri.attachments(note_id) if a.get("title") == title), None)
+    def note_files(self, note: dict, kind: str) -> NoteFiles:
+        """The note's content, attachments, and which attachments are the sync's (see files.py).
+        Cached while the note is being published; raises AmbiguousFiles if ownership is unclear."""
+        nid = note["noteId"]
+        if nid not in self._files:
+            self._files[nid] = owned_files(self.tri.content(nid), self.tri.attachments(nid), kind)
+        files = self._files[nid]
+        if files.problem:
+            self._files.pop(nid, None)
+            raise AmbiguousFiles(f"left as is: can't tell which attachments are the sync's: {files.problem}")
+        return files
+
+    def stored_json(self, note: dict, kind: str) -> Any:
+        """The summary JSON the sync stored on the note, or None."""
+        att = self.note_files(note, kind).owned.get(SUMMARY)
         return json.loads(self.tri.attachment_content(att["attachmentId"])) if att else None
 
     def _find_one(self, query: str, label: str, key: str, kind: str) -> dict | None:
@@ -142,28 +154,35 @@ class Publisher:
 
     # -------------------------------------------------------------- attachments
     @staticmethod
-    def _is_ours(title: str) -> bool:
-        return title.startswith("garmin-") and title.endswith(".json") or title.lower().endswith(ORIGINAL_EXTS)
+    def _describe(att: dict) -> str:
+        return "Garmin Summary" if att.get("mime") == JSON_MIME else "Activity File"
 
-    def _with_files(self, doc: Doc, nid: str, atts: list[dict]) -> Doc:
-        """Append links to the attachments the sync manages. Trilium erases attachments that
-        aren't referenced from their note's text after a timeout (eraseUnusedAttachmentsAfterSeconds,
-        30 days by default), so the generated section must always link them."""
-        ours = sorted((a for a in atts if self._is_ours(a.get("title", ""))), key=lambda a: a["title"])
+    def _with_files(self, doc: Doc, nid: str, atts, kind: str) -> Doc:
+        """Append a table of the sync's attachments. Trilium erases attachments that aren't referenced
+        from their note's text after a timeout (eraseUnusedAttachmentsAfterSeconds, 30 days by default),
+        and these links are also how later syncs know which attachments are theirs (files.py)."""
+        ours = sorted(atts, key=lambda a: (a.get("mime") != JSON_MIME, a.get("title", "")))
         if not ours:
             return doc
         out = Doc(list(doc.blocks))
-        return out.h(2, "Files").links([(attachment_href(nid, a["attachmentId"]), a["title"]) for a in ours])
+        return out.h(2, "Files").table(["Contents", "Attachment"], [
+            [self._describe(a), Link(attachment_href(nid, a["attachmentId"]), a.get("title", ""))]
+            for a in ours])
 
     # -------------------------------------------------------------- generic note upsert
     def _upsert(self, *, kind: str, existing: dict | None, parent: str | None, title: str, position: int,
                 tpl: Template, doc: Doc, lbls: dict[str, str], managed: tuple[str, ...],
-                attachments: list[tuple[str, str, bytes]], always_attach: list[tuple[str, str, bytes]] = ()) -> dict:
-        """lbls/managed use internal names; they're prefixed here."""
+                attachments: list[tuple[str, str, str, bytes]],
+                always_attach: list[tuple[str, str, str, bytes]] = (), keep_renamed: bool = False) -> dict:
+        """lbls/managed use internal names; they're prefixed here. Attachments are (role, title, mime,
+        bytes); an existing attachment of the sync's with that role is replaced in place.
+
+        keep_renamed: `title` is also stored in #garminName. A note whose title no longer matches that
+        label was renamed by the user, so its title is left alone; otherwise it follows `title`."""
         generated = tpl.fmt.render(doc)
         tl = to_trilium({**lbls, "renderStamp": _labels.render_stamp(tpl.note_id)})
         digest = _hash(generated, tl, title, tpl.note_id, _labels.RENDER_VERSION,
-                       [(t, m, hashlib.sha256(b).hexdigest()) for t, m, b in attachments])
+                       [(r, t, m, hashlib.sha256(b).hexdigest()) for r, t, m, b in attachments])
         tl[tname("syncHash")] = digest
         have_labels = note_labels(existing) if existing else {}
         labels_intact = all(have_labels.get(k, {}).get("value") == v for k, v in tl.items())
@@ -183,9 +202,9 @@ class Publisher:
                 self.tri.add_attribute(nid, "label", name, value)
             # Re-read: Trilium may already have attached a template (e.g. from a parent's ~child:template).
             self._fix_template_relation(nid, self.tri.note(nid).get("attributes", []), tpl)
-            atts = [self.tri.put_attachment(nid, t, m, b, existing=[]) for t, m, b in [*attachments, *always_attach]]
+            atts = [self.tri.put_attachment(nid, t, m, b) for _, t, m, b in [*attachments, *always_attach]]
             if atts:
-                self.tri.set_content(nid, merge(tpl.fmt, tpl.fmt.render(self._with_files(doc, nid, atts)),
+                self.tri.set_content(nid, merge(tpl.fmt, tpl.fmt.render(self._with_files(doc, nid, atts, kind)),
                                                 None, tpl.user_section))
             self.res.created.append(f"{kind} {title}")
             return note
@@ -193,21 +212,27 @@ class Publisher:
         nid = existing["noteId"]
         wrote = False
         if existing.get("title") != title:
-            self.tri.set_title(nid, title)
-            wrote = True
-        # Attachments first, so the content saved below references every one of them. An attachment
-        # whose bytes are already identical isn't rewritten.
-        current_att = self.tri.attachments(nid)
-        for t, m, b in attachments:
-            match = next((c for c in current_att if c.get("title") == t), None)
-            if match and self.tri.attachment_content(match["attachmentId"]) == b:
+            last = note_labels(existing).get(tname("name"), {}).get("value") if keep_renamed else None
+            if keep_renamed and existing.get("title") != (last or title):
+                if last is None:  # written before #garminName existed: can't tell, so keep it and say so
+                    self.res.warnings.append(f"{kind} '{existing.get('title')}': title differs from the Garmin "
+                                             f"name '{title}'; kept it as a rename of yours")
+            else:
+                self.tri.set_title(nid, title)
+                wrote = True
+        # Attachments first, so the content saved below links every one of them. An attachment whose
+        # bytes are already identical isn't rewritten; the user's own attachments are never touched.
+        files = self.note_files(existing, kind)
+        owned = dict(files.owned)
+        for role, t, m, b in attachments:
+            have = owned.get(role)
+            if have and self.tri.attachment_content(have["attachmentId"]) == b:
                 continue
-            att = self.tri.put_attachment(nid, t, m, b, existing=current_att)
+            att = self.tri.put_attachment(nid, t, m, b, attachment_id=have["attachmentId"] if have else None)
+            owned[role] = have or att
             wrote = True
-            if not any(c.get("attachmentId") == att.get("attachmentId") for c in current_att):
-                current_att.append(att)
-        current = self.tri.content(nid)
-        new = merge(tpl.fmt, tpl.fmt.render(self._with_files(doc, nid, current_att)), current, tpl.user_section)
+        current = files.content
+        new = merge(tpl.fmt, tpl.fmt.render(self._with_files(doc, nid, owned.values(), kind)), current, tpl.user_section)
         if new is None:
             self.res.warnings.append(f"{kind} '{existing.get('title')}' has no 'Notes' heading - left its content "
                                      "unchanged (labels still updated). Add the heading to resume updates; until "
@@ -229,6 +254,7 @@ class Publisher:
                 wrote = True
         # Point ~template at the right template (it changes if the type->template mapping changes).
         wrote |= self._fix_template_relation(nid, existing.get("attributes", []), tpl)
+        self._files.pop(nid, None)
         if wrote:
             self.res.updated.append(f"{kind} {title}")
         else:
@@ -237,6 +263,13 @@ class Publisher:
 
     # -------------------------------------------------------------- days
     def publish_day(self, d: str, raw: dict, existing: dict | None = None) -> dict:
+        try:
+            return self._publish_day(d, raw, existing)
+        finally:
+            if existing:
+                self._files.pop(existing["noteId"], None)
+
+    def _publish_day(self, d: str, raw: dict, existing: dict | None) -> dict:
         day = date.fromisoformat(d)
         lbls = day_labels(d, raw)
         # All-day calendar event, titled with the day's key numbers (the tree keeps "16 - Wednesday").
@@ -245,7 +278,7 @@ class Publisher:
         title = f"{day.day:02d} - {calendar.day_name[day.weekday()]}"
         existing = existing or self._day_note(d)
         parent = None if existing else self._month_folder(day)
-        attach = [("garmin-daily.json", "application/json",
+        attach = [(SUMMARY, "garmin-daily.json", "application/json",
                    json.dumps(raw, indent=1, sort_keys=True, default=str).encode())] if raw else []
         note = self._upsert(kind="day", existing=existing, parent=parent, title=title, position=day.day * 10,
                             tpl=self.day_tpl, doc=day_doc(lbls), lbls=lbls, managed=DAY_LABELS + RETIRED_DAY_LABELS,
@@ -255,19 +288,14 @@ class Publisher:
     # -------------------------------------------------------------- activities
     def _original_for(self, a: dict, existing: dict | None, download: bool = True, fresh: bool = False
                       ) -> tuple[str | None, bytes | None, str, str | None, bool]:
-        """(filename, bytes, kind, error, already_attached). Re-uses the attachment in Trilium if present,
-        otherwise (if `download`) downloads the original file (FIT, TCX, GPX, ...) from Garmin. With
-        `fresh` (pull + force) it always downloads, keeping the existing attachment's name so a
-        differing file replaces it."""
-        stored_title = None
-        if existing:
-            for att in self.tri.attachments(existing["noteId"]):
-                title = att.get("title", "")
-                if title.lower().endswith(ORIGINAL_EXTS):
-                    if not (fresh and download):
-                        data = self.tri.attachment_content(att["attachmentId"])
-                        return title, data, activity_files.sniff(title, data), None, True
-                    stored_title = title
+        """(filename, bytes, kind, error, already_attached). Re-uses the sync's original-file attachment
+        if the note has one, otherwise (if `download`) downloads the original file (FIT, TCX, GPX, ...)
+        from Garmin. With `fresh` (pull + force) it always downloads; a differing file then replaces
+        the stored one in place."""
+        stored = self.note_files(existing, "activity").owned.get(ORIGINAL) if existing else None
+        if stored and not (fresh and download):
+            data = self.tri.attachment_content(stored["attachmentId"])
+            return stored.get("title"), data, activity_files.sniff(stored.get("title", ""), data), None, True
         if not download:
             return None, None, "other", None, False
         try:
@@ -275,12 +303,20 @@ class Publisher:
             if not blob:
                 return None, None, "other", "Garmin returned no file", False
             name, data, kind = activity_files.extract_original(blob, str(a["activityId"]))
-            return stored_title or name, data, kind, None, False
+            return name, data, kind, None, False
         except (GarminApiError, ValueError, OSError, zipfile.BadZipFile) as e:
             return None, None, "other", str(e)[:200], False
 
     def publish_activity(self, a: dict, existing: dict | None, download: bool = True,
                          stored_chain: list[str] | None = None) -> None:
+        try:
+            self._publish_activity(a, existing, download, stored_chain)
+        finally:
+            if existing:
+                self._files.pop(existing["noteId"], None)
+
+    def _publish_activity(self, a: dict, existing: dict | None, download: bool,
+                          stored_chain: list[str] | None) -> None:
         aid = str(a["activityId"])
         tpl, _ = self.templates.resolve(a, stored_chain)
         summary_hash = _hash(a, activity_files.PARSER_VERSION, _labels.RENDER_VERSION, tpl.note_id)
@@ -299,6 +335,10 @@ class Publisher:
                 self.res.unchanged += 1
             return
         name, data, kind, err, attached = self._original_for(a, existing, download, fresh=self.force)
+        missing = bool(existing and data is None and not download)
+        if missing:  # marked for retry below, so the next --pull-garmin downloads it
+            self.res.warnings.append(f"activity {aid}: no original file attached (run with --pull-garmin to "
+                                     "download it again); rendered without file analysis")
         analysis, note = None, None
         if data and kind in activity_files.ANALYSABLE:
             try:
@@ -321,14 +361,15 @@ class Publisher:
                 day = self.publish_day(day_key, self.raw_days.get(day_key, {}))
             parent = day["noteId"]
         title = str(a.get("activityName") or lbls.get("activityType", "Activity").replace("_", " ").title())
-        attach = [("garmin-activity.json", "application/json",
+        attach = [(SUMMARY, "garmin-activity.json", "application/json",
                    json.dumps({"summary": a, "file_analysis": analysis,
                                "type_chain": self.templates.chain(a) or stored_chain},
                               indent=1, sort_keys=True, default=str).encode())]
-        original = [(name, activity_files.MIMES.get(kind, activity_files.MIMES["other"]), data)] if data and not attached else []
-        lbls["summaryHash"] = summary_hash if not err else "retry"
+        original = [(ORIGINAL, name, activity_files.MIMES.get(kind, activity_files.MIMES["other"]), data)] if data and not attached else []
+        lbls["summaryHash"] = summary_hash if not (err or missing) else "retry"
+        lbls["name"] = title  # the Garmin name last written: tells a rename in Trilium from one in Garmin
         self._upsert(kind="activity", existing=existing, parent=parent, title=title,
                      position=start.hour * 100 + start.minute, tpl=tpl,
                      doc=activity_doc(a, lbls, analysis, err, note), lbls=lbls,
                      managed=ACTIVITY_LABELS + RETIRED_ACTIVITY_LABELS, attachments=attach + (original if existing else []),
-                     always_attach=original if existing is None else [])
+                     always_attach=original if existing is None else [], keep_renamed=True)

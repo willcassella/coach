@@ -14,6 +14,7 @@ from tests import fake_garmin as tg
 from tests.fit_factory import run_fit, strength_fit
 
 OVERRIDE_STEPS: dict[str, int] = {}
+OVERRIDE_NAME: dict[int, str] = {}  # activityId -> name, as if renamed in Garmin Connect
 FAIL_SLEEP = {"on": False}
 FIT_BYTES: dict[str, bytes] = {}
 
@@ -50,7 +51,7 @@ class Garmin(tg.FakeGarmin):
             while d <= end:
                 if d.weekday() in kinds:
                     key, name = kinds[d.weekday()]
-                    acts.append({"activityId": d.toordinal(), "activityName": name,
+                    acts.append({"activityId": d.toordinal(), "activityName": OVERRIDE_NAME.get(d.toordinal(), name),
                                  "startTimeLocal": f"{d.isoformat()} 07:00:00",
                                  "activityType": {"typeId": 0, "typeKey": key}, "distance": 8000.0,
                                  "duration": 2700.0, "averageHR": 148, "maxHR": 171, "calories": 620,
@@ -371,6 +372,118 @@ def main():
     sync_activities(s, days=7, force=True)
     assert not store.label(run, "fitDistanceMi"), "retired imperial label removed"
     assert not any(store.label(n, "fitWeightLb") for n in store.notes.values())
+
+    # ------------------------------------------------------------ attachment ownership comes from the Files links
+    import re as _re
+
+    def atts_of(n):
+        return {a["attachmentId"]: a for a in store.attachments.values() if a["ownerId"] == n["noteId"]}
+
+    def linked_ids(n):
+        gen = n["content"].split("<h2>Notes</h2>")[0]
+        return set(_re.findall(r"attachmentId=(\w+)", gen))
+
+    def user_att(n, title, mime, data):
+        aid = f"user{len(store.attachments)}"
+        store.attachments[aid] = {"attachmentId": aid, "ownerId": n["noteId"], "title": title, "mime": mime,
+                                  "role": "file", "content": data}
+        return aid
+
+    ours = {a["attachmentId"] for a in atts_of(run).values()}
+    assert linked_ids(run) == ours and len(ours) == 2, (linked_ids(run), ours)
+    # The user's own files, even ones named like the sync's, and even linked from the Notes section.
+    gpx_id = user_att(run, "my-route.gpx", "application/gpx+xml", b"<gpx>mine</gpx>")
+    json_id = user_att(run, "garmin-activity.json", "application/json", b'{"mine": true}')
+    jpg_id = user_att(run, "photo.jpg", "image/jpeg", b"\xff\xd8jpeg")
+    run["content"] += f'<p><a href="#root/{run["noteId"]}?viewMode=attachments&attachmentId={gpx_id}">route</a></p>'
+    # ... and the sync's own attachments renamed by the user.
+    fit_id = next(i for i in ours if atts_of(run)[i]["mime"] != "application/json")
+    sum_id = next(i for i in ours if i != fit_id)
+    store.attachments[fit_id]["title"] = "race day.fit"
+    store.attachments[sum_id]["title"] = "data.json"
+    n_before = len(store.attachments)
+    for kw in (dict(force=True), dict(pull_garmin=True, force=True)):
+        sync_activities(s, days=7, **kw)
+        assert len(store.attachments) == n_before, "no attachments added"
+        assert store.attachments[gpx_id]["content"] == b"<gpx>mine</gpx>"
+        assert store.attachments[json_id]["content"] == b'{"mine": true}'
+        assert store.attachments[jpg_id]["content"] == b"\xff\xd8jpeg"
+        assert linked_ids(run) == ours, "Files lists only the sync's attachments"
+        assert "Splits (km)" in run["content"], "still analyses Garmin's FIT, not the user's GPX"
+        assert store.attachments[fit_id]["title"] == "race day.fit" and store.attachments[sum_id]["title"] == "data.json"
+        assert b'"summary"' in store.attachments[sum_id]["content"]
+    assert "route" in run["content"], "user's Notes section untouched"
+
+    # A deleted original is downloaded again on --pull-garmin, and linked.
+    del store.attachments[fit_id]
+    r = sync_activities(s, days=7, force=True)  # render only: no file to analyse, says so
+    assert any("no original file attached" in w for w in r["warnings"]), r["warnings"]
+    assert gpx_id in store.attachments and fit_id not in linked_ids(run) and "Splits (km)" not in run["content"]
+    sync_activities(s, days=7, pull_garmin=True)
+    new_fit = [a for a in atts_of(run).values() if a["title"].endswith(".fit")]
+    assert len(new_fit) == 1 and new_fit[0]["attachmentId"] in linked_ids(run), new_fit
+    assert "Splits (km)" in run["content"]
+    fit_id = new_fit[0]["attachmentId"]
+    ours = {fit_id, sum_id}
+
+    # Old notes (no Files links): taken over by name if unambiguous ...
+    for x in (gpx_id, json_id):
+        del store.attachments[x]
+    run["content"] = _re.sub(r"attachmentId=\w+", "attachmentId=gone", run["content"])
+    store.attachments[sum_id]["title"] = "garmin-activity.json"
+    store.attachments[fit_id]["title"] = "123_ACTIVITY.fit"
+    n_before = len(store.attachments)
+    r = sync_activities(s, days=7, force=True)
+    assert not r["errors"] and len(store.attachments) == n_before, r
+    assert linked_ids(run) == ours
+    # ... and left alone, with an error, if not.
+    run["content"] = _re.sub(r"attachmentId=\w+", "attachmentId=gone", run["content"])
+    extra = user_att(run, "other.fit", "application/vnd.ant.fit", b"x")
+    before = run["content"]
+    r = sync_activities(s, days=7, force=True)
+    assert any("can't tell which attachments" in e and "other.fit" in e for e in r["errors"]), r["errors"]
+    assert run["content"] == before and len(store.attachments) == n_before + 1
+    del store.attachments[extra]
+    sync_activities(s, days=7, force=True)
+    assert linked_ids(run) == ours
+
+    # Links to another note's attachments (e.g. in a copied note) don't make them this note's.
+    walk_ids = set(atts_of(walk))
+    for mine, other in zip(sorted(ours, key=lambda i: store.attachments[i]["mime"]),
+                           sorted(walk_ids, key=lambda i: store.attachments[i]["mime"])):
+        run["content"] = run["content"].replace(mine, other)
+    assert linked_ids(run) == walk_ids
+    walk_bytes = {i: store.attachments[i]["content"] for i in walk_ids}
+    r = sync_activities(s, days=7, force=True)
+    assert not r["errors"] and linked_ids(run) == ours and linked_ids(walk) == walk_ids
+    assert {i: store.attachments[i]["content"] for i in walk_ids} == walk_bytes
+    del store.attachments[jpg_id]
+
+    # ------------------------------------------------------------ titles: a rename in Trilium sticks, one in Garmin follows
+    assert store.label(run, "garminName") == "Morning Run"
+    run_id, walk_id = int(store.label(run, "garminActivityId")), int(store.label(walk, "garminActivityId"))
+    run["title"] = "Morning Run - with notes"                     # renamed by the user in Trilium
+    sync_activities(s, days=7, force=True)
+    assert run["title"] == "Morning Run - with notes", run["title"]
+    OVERRIDE_NAME.update({run_id: "Tempo Run", walk_id: "Sunset Walk"})  # renamed in Garmin Connect
+    r = sync_activities(s, days=7, pull_garmin=True)
+    assert run["title"] == "Morning Run - with notes", "user's rename wins over a Garmin rename"
+    assert store.label(run, "garminName") == "Tempo Run"
+    assert walk["title"] == "Sunset Walk" and store.label(walk, "garminName") == "Sunset Walk", walk["title"]
+    run["title"] = "Tempo Run"                                    # renamed back to the Garmin name: follows again
+    OVERRIDE_NAME[run_id] = "Threshold Run"
+    sync_activities(s, days=7, pull_garmin=True)
+    assert run["title"] == "Threshold Run", run["title"]
+    # a note written before #garminName existed, with a different title: kept, with a warning
+    run["attributes"] = [x for x in run["attributes"] if x["name"] != "garminName"]
+    run["title"] = "My old rename"
+    r = sync_activities(s, days=7, force=True)
+    assert run["title"] == "My old rename" and store.label(run, "garminName") == "Threshold Run"
+    assert any("kept it as a rename" in w for w in r["warnings"]), r["warnings"]
+    OVERRIDE_NAME.clear()
+    run["title"] = "Morning Run"
+    sync_activities(s, days=7, pull_garmin=True)
+    assert run["title"] == "Morning Run"
 
     # ------------------------------------------------------------ a range is required; --force is render-only
     for bad in (dict(), dict(start=today, end=today - timedelta(days=1))):

@@ -169,17 +169,18 @@ class Trilium:
         self._call("DELETE", f"/attributes/{attribute_id}")
 
     def put_attachment(self, note_id: str, title: str, mime: str, content: bytes,
-                       existing: list[dict] | None = None) -> dict:
-        """Create or replace the attachment called `title` on a note (two-step upload per ETAPI docs)."""
+                       attachment_id: str | None = None) -> dict:
+        """Create an attachment on a note, or with `attachment_id` replace that attachment's content in
+        place (its ID and title stay the same). Two-step upload per the ETAPI docs."""
         self._require_scope(note_id)
-        current = existing if existing is not None else self.attachments(note_id)
-        match = next((a for a in current if a.get("title") == title), None)
-        if match is None:
-            match = self._call("POST", "/attachments", json_body={
+        if attachment_id is None:
+            att = self._call("POST", "/attachments", json_body={
                 "ownerId": note_id, "role": "file", "mime": mime, "title": title, "content": ""})
-        self._call("PUT", f"/attachments/{match['attachmentId']}/content", data=content,
+        else:
+            att = {"attachmentId": attachment_id, "ownerId": note_id, "title": title, "mime": mime}
+        self._call("PUT", f"/attachments/{att['attachmentId']}/content", data=content,
                    content_type="application/octet-stream")
-        return match
+        return att
 
 
 def attachment_href(note_id: str, attachment_id: str) -> str:

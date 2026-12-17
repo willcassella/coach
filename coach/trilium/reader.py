@@ -17,11 +17,12 @@ from .client import Trilium, labels as note_labels
 from .content import GARMIN_ACTIVITY_URL
 from .labels import ACTIVITY_LABELS, DAY_LABELS, tname
 from .profile import html_to_text
+from .files import SUMMARY, owned_files
 from .render import NOTES_HEADING, Format
 
 DAY_REV = {tname(n): n for n in DAY_LABELS}
 ACT_REV = {tname(n): n for n in ACTIVITY_LABELS}
-HIDDEN = {"syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
+HIDDEN = {"name", "syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
 
 
 def _val(v: str) -> Any:
@@ -132,7 +133,8 @@ class FitData:
         if note is None:
             return {"id": activity_id, "message": "No such activity in Trilium."}
         out = self.activity_row(note)
-        att = next((a for a in self.tri.attachments(note["noteId"]) if a.get("title") == "garmin-activity.json"), None)
+        att = owned_files(self.tri.content(note["noteId"]), self.tri.attachments(note["noteId"]),
+                          "activity").owned.get(SUMMARY)
         if att:
             stored = json.loads(self.tri.attachment_content(att["attachmentId"]))
             analysis = stored.get("file_analysis") or {}

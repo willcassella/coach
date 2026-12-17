@@ -19,7 +19,16 @@ _HTML_NOTES = re.compile(r"<h2\b[^>]*>\s*(?:<[^>]+>\s*)*" + NOTES_HEADING + r"\s
 _MD_NOTES = re.compile(r"^##\s+" + NOTES_HEADING + r"\s*$", re.M)
 
 
-def _cell(c: Any) -> str:
+@dataclass(frozen=True)
+class Link:
+    """A table cell holding a link."""
+    href: str
+    text: str
+
+
+def _cell(c: Any) -> "str | Link":
+    if isinstance(c, Link):
+        return c
     if c is None:
         return ""
     if isinstance(c, float) and c.is_integer():
@@ -81,13 +90,21 @@ def to_html(doc: Doc) -> str:
                 parts.append("<thead><tr>" + "".join(f"<th>{html.escape(h)}</th>" for h in headers) + "</tr></thead>")
             parts.append("<tbody>")
             for r in rows:
-                parts.append("<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in r) + "</tr>")
+                parts.append("<tr>" + "".join(f"<td>{_html_cell(c)}</td>" for c in r) + "</tr>")
             parts.append("</tbody></table></figure>")
             out.append("".join(parts))
     return "".join(out)
 
 
-def _md_cell(c: str) -> str:
+def _html_cell(c: "str | Link") -> str:
+    if isinstance(c, Link):
+        return f'<a class="reference-link" href="{html.escape(c.href)}">{html.escape(c.text)}</a>'
+    return html.escape(c)
+
+
+def _md_cell(c: "str | Link") -> str:
+    if isinstance(c, Link):
+        return f"[{_md_cell(c.text)}]({c.href})"
     return c.replace("|", "\\|").replace("\n", " ")
 
 

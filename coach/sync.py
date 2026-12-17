@@ -13,6 +13,7 @@ from .extract import chunks as _chunks
 from .garmin import GarminApiError, GarminPersonalApi, fetch_activities, fetch_days
 from .trilium.client import Trilium, label_values, labels as note_labels
 from .trilium.content import day_labels
+from .trilium.files import AmbiguousFiles
 from .trilium.labels import DAY_LABELS, TEMPLATE_MATCH_LABEL, day_has_data, render_stamp, tname
 from .trilium.render import Format
 from .trilium.templates import Templates, template_keys
@@ -40,7 +41,10 @@ def run_pull(pub: Publisher, start: date, end: date) -> None:
             pub.publish_day(d, raw, existing)
         except Exception as e:  # one bad day shouldn't stop the run
             pub.res.errors.append(f"day {d}: {type(e).__name__}: {e}")
-            log.exception("day %s failed", d)
+            if isinstance(e, AmbiguousFiles):
+                log.warning("%s: %s", d, e)
+            else:
+                log.exception("day %s failed", d)
     id_label = tname("activityId")
     for a in acts:
         try:
@@ -48,7 +52,10 @@ def run_pull(pub: Publisher, start: date, end: date) -> None:
             pub.publish_activity(a, pub._find_one(f'#{id_label}="{aid}"', id_label, aid, "activity"))
         except Exception as e:
             pub.res.errors.append(f"activity {a.get('activityId')}: {type(e).__name__}: {e}")
-            log.exception("activity %s failed", a.get("activityId"))
+            if isinstance(e, AmbiguousFiles):
+                log.warning("%s: %s", a.get("activityId"), e)
+            else:
+                log.exception("activity %s failed", a.get("activityId"))
 
 def run_render(pub: Publisher, start: date, end: date, force: bool = False) -> None:
     """Re-render existing day/activity notes from the data stored on them (garmin-*.json and the
@@ -77,7 +84,7 @@ def run_render(pub: Publisher, start: date, end: date, force: bool = False) -> N
                 if stamped(day, pub.day_tpl.note_id):
                     pub.res.unchanged += 1
                     continue
-                raw = pub._json_attachment(day["noteId"], "garmin-daily.json")
+                raw = pub.stored_json(day, "day")
                 if raw is None and day_has_data({rev[k]: v["value"] for k, v in note_labels(day).items() if k in rev}):
                     pub.res.warnings.append(f"day {D}: no stored garmin-daily.json - left as is "
                                             "(run with --pull-garmin to rebuild it)")
@@ -85,7 +92,10 @@ def run_render(pub: Publisher, start: date, end: date, force: bool = False) -> N
                 pub.publish_day(D, raw or {}, day)
             except Exception as e:
                 pub.res.errors.append(f"day {D}: {type(e).__name__}: {e}")
-                log.exception("day %s failed", D)
+                if isinstance(e, AmbiguousFiles):
+                    log.warning("%s: %s", D, e)
+                else:
+                    log.exception("day %s failed", D)
         for act in pub.tri.search(f'#{id_label} and #startDate >= "{WS}" and #startDate <= "{WE}"'):
             aid = note_labels(act)[id_label]["value"]
             seen.add(aid)
@@ -95,14 +105,17 @@ def run_render(pub: Publisher, start: date, end: date, force: bool = False) -> N
                 if stamped(act, tpl.note_id):
                     pub.res.unchanged += 1
                     continue
-                stored = pub._json_attachment(act["noteId"], "garmin-activity.json")
+                stored = pub.stored_json(act, "activity")
                 if not stored or not stored.get("summary"):
                     pub.res.warnings.append(f"activity {aid}: no stored garmin-activity.json - left as is")
                     continue
                 pub.publish_activity(stored["summary"], act, download=False, stored_chain=stored.get("type_chain"))
             except Exception as e:
                 pub.res.errors.append(f"activity {aid}: {type(e).__name__}: {e}")
-                log.exception("activity %s failed", aid)
+                if isinstance(e, AmbiguousFiles):
+                    log.warning("%s: %s", aid, e)
+                else:
+                    log.exception("activity %s failed", aid)
     if on_garmin is not None:
         missing = sorted(set(on_garmin) - seen)
         pub.res.extra["on_garmin_not_in_trilium"] = [f"{aid} ({on_garmin[aid]})" for aid in missing]
