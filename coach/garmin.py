@@ -232,23 +232,43 @@ def fetch_activities(api: GarminPersonalApi, start: date, end: date) -> list[dic
         offset += 100
 
 
-def fetch_type_parents(api: GarminPersonalApi) -> dict[str, str]:
-    """typeKey -> parent typeKey, from Garmin's activity type list."""
-    types = _as_list(api.request("/activity-service/activity/activityTypes/simple"))
-    by_id = {t.get("typeId"): t.get("typeKey") for t in types}
-    return {t["typeKey"]: by_id[t["parentTypeId"]] for t in types
-            if t.get("typeKey") and by_id.get(t.get("parentTypeId"))}
+# --- Activity type hierarchy -----------------------------------------------------------------------
+# Each activity summary carries its own typeId, typeKey and parentTypeId. A parent is named when an
+# activity of that type is in the same pull, or by this table of Garmin's top-level categories (the
+# Personal API's type-list endpoints don't include IDs or parents). A parent ID found in neither is
+# reported, so it can be added here.
+ROOT_TYPE_ID = 17  # "all": every type's ancestor, so it says nothing and is left out of the chain
+GARMIN_CATEGORIES: dict[int, str] = {
+    17: "all", 1: "running", 2: "cycling", 3: "hiking", 4: "other", 9: "walking", 26: "swimming",
+    29: "fitness_equipment", 144: "diving", 165: "winter_sports", 219: "racket_sports", 228: "water_sports",
+}
 
 
-ROOT_TYPE = "all"  # the top of Garmin's hierarchy: every type's ancestor, so it says nothing
+def type_index(activities: list[dict]) -> dict[int, tuple[str, int | None]]:
+    """typeId -> (typeKey, parentTypeId), from the categories table and the activities themselves."""
+    index: dict[int, tuple[str, int | None]] = {
+        tid: (key, None if tid == ROOT_TYPE_ID else ROOT_TYPE_ID) for tid, key in GARMIN_CATEGORIES.items()}
+    for a in activities:
+        t = a.get("activityType") if isinstance(a.get("activityType"), dict) else {}
+        if isinstance(t.get("typeId"), int) and t.get("typeKey"):
+            index[t["typeId"]] = (str(t["typeKey"]).strip().lower(), t.get("parentTypeId"))
+    return index
 
 
-def type_chain(activity: dict, parents: dict[str, str]) -> list[str]:
-    """The activity's type and its parent types, most specific first (trail_running, running)."""
-    at = activity.get("activityType") if isinstance(activity.get("activityType"), dict) else {}
-    key = str(at.get("typeKey") or "").strip().lower()
-    out: list[str] = []
-    while key and key != ROOT_TYPE and key not in out and len(out) < 5:
+def type_chain(activity: dict, index: dict[int, tuple[str, int | None]], unknown: set[int] | None = None) -> list[str]:
+    """The activity's type and its parent types, most specific first (trail_running, running).
+    Parent IDs that `index` can't name are added to `unknown`."""
+    t = activity.get("activityType") if isinstance(activity.get("activityType"), dict) else {}
+    key = str(t.get("typeKey") or "").strip().lower()
+    out = [key] if key else []
+    parent = t.get("parentTypeId")
+    while out and parent and parent != ROOT_TYPE_ID and len(out) < 5:
+        if parent not in index:
+            if unknown is not None:
+                unknown.add(parent)
+            break
+        key, parent = index[parent]
+        if key in out:
+            break
         out.append(key)
-        key = parents.get(key, "")
     return out

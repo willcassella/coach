@@ -17,6 +17,7 @@ OVERRIDE_STEPS: dict[str, int] = {}
 OVERRIDE_NAME: dict[int, str] = {}  # activityId -> name, as if renamed in Garmin Connect
 FAIL_SLEEP = {"on": False}
 EXTRA_PROPS: dict = {}  # added to every running/walking summary
+PARENT_OVERRIDE: dict[str, int] = {}  # typeKey -> parentTypeId, to simulate an unknown parent
 FIT_BYTES: dict[str, bytes] = {}
 
 
@@ -35,33 +36,29 @@ class Garmin(tg.FakeGarmin):
             return self._send(200, buf.getvalue(), {"Content-Type": "application/zip"})
         if p == "/sleep-service/sleep/dailySleepSummariesByDate" and FAIL_SLEEP["on"]:
             return self._send(400, {"message": "simulated failure"})
-        if p == "/activity-service/activity/activityTypes/simple" and self.headers.get("Authorization") == f"Bearer {tg.TOKEN}":
-            return self._send(200, [
-                {"typeId": 17, "typeKey": "all", "parentTypeId": None},
-                {"typeId": 1, "typeKey": "running", "parentTypeId": 17},
-                {"typeId": 6, "typeKey": "trail_running", "parentTypeId": 1},
-                {"typeId": 9, "typeKey": "walking", "parentTypeId": 17},
-                {"typeId": 29, "typeKey": "fitness_equipment", "parentTypeId": 17},
-                {"typeId": 13, "typeKey": "strength_training", "parentTypeId": 29}])
         if p == "/activitylist-service/activities/search/activities" and self.headers.get("Authorization") == f"Bearer {tg.TOKEN}":
             from urllib.parse import parse_qs, urlparse
             q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
             acts = []
             d, end = date.fromisoformat(q["startDate"]), date.fromisoformat(q["endDate"])
             kinds = {1: ("running", "Morning Run"), 3: ("trail_running", "Trail Run"), 5: ("walking", "Evening Walk")}
+            type_ids = {"running": (1, 17), "trail_running": (6, 1), "walking": (9, 17)}
             while d <= end:
                 if d.weekday() in kinds:
                     key, name = kinds[d.weekday()]
                     acts.append({"activityId": d.toordinal(), "activityName": OVERRIDE_NAME.get(d.toordinal(), name),
                                  "startTimeLocal": f"{d.isoformat()} 07:00:00",
                                  "startTimeGMT": f"{d.isoformat()} 15:00:00",
-                                 "activityType": {"typeId": 0, "typeKey": key}, "distance": 8000.0,
+                                 "activityType": {"typeId": type_ids[key][0], "typeKey": key,
+                                                  "parentTypeId": PARENT_OVERRIDE.get(key, type_ids[key][1])},
+                                 "distance": 8000.0,
                                  "duration": 2700.0, "averageHR": 148, "maxHR": 171, "calories": 620,
                                  "activityTrainingLoad": 95.0, **EXTRA_PROPS})
                 if d.weekday() == 2:
                     acts.append({"activityId": d.toordinal() * 10, "activityName": "Strength",
                                  "startTimeLocal": f"{d.isoformat()} 18:00:00",
-                                 "activityType": {"typeId": 13, "typeKey": "strength_training"}, "duration": 3000.0})
+                                 "activityType": {"typeId": 13, "typeKey": "strength_training", "parentTypeId": 29},
+                                 "duration": 3000.0})
                 d += timedelta(days=1)
             start = int(q.get("start", 0))
             return self._send(200, acts[start:start + int(q.get("limit", 100))])
@@ -191,7 +188,16 @@ def main():
     assert store.label(trail, "fitActivityTypes") == "trail_running,running", store.label(trail, "fitActivityTypes")
     assert store.label(strength, "fitActivityTypes") == "strength_training,fitness_equipment"
     assert not any(store.label(n, "fitActivityType") for n in acts), "only the type hierarchy label"
-    assert not r1["warnings"], "every property of the fake summaries is classified"
+    assert not r1["warnings"], "every property and parent type of the fake summaries is known"
+    from coach.garmin import type_chain, type_index
+    idx = type_index([])  # categories alone name trail running's parent
+    assert type_chain({"activityType": {"typeId": 6, "typeKey": "trail_running", "parentTypeId": 1}}, idx) == \
+        ["trail_running", "running"]
+    assert type_chain({"activityType": {"typeId": 171, "typeKey": "cross_country_skiing_ws", "parentTypeId": 165}},
+                      idx) == ["cross_country_skiing_ws", "winter_sports"]
+    learned = type_index([{"activityType": {"typeId": 6, "typeKey": "trail_running", "parentTypeId": 1}}])
+    assert type_chain({"activityType": {"typeId": 500, "typeKey": "ultra_trail", "parentTypeId": 6}}, learned) == \
+        ["ultra_trail", "trail_running", "running"], "parents learned from other activities in the pull"
     assert store.label(run, "fitActivityFile") and store.label(run, "fitAnalysisFile") and store.label(run, "fitName") == "Morning Run"
     summary = store.attachments[store.label(run, "garminSummaryFile")]
     assert summary["title"] == "garmin-activity.json" and json.loads(summary["content"])["activityName"] == "Morning Run"
@@ -319,6 +325,13 @@ def main():
     OVERRIDE_NAME.clear()
     pull(s, days=7)
     assert run["title"] == "Morning Run" and walk["title"] == "Evening Walk"
+
+    # ------------------------------------------------------------ an unknown parent type is reported
+    PARENT_OVERRIDE["walking"] = 999
+    r = pull(s, days=7)
+    assert any("parent type ID(s) 999" in w for w in r["warnings"]), r["warnings"]
+    assert store.label(walk, "fitActivityTypes") == "walking"
+    PARENT_OVERRIDE.clear()
 
     # ------------------------------------------------------------ properties missing from the tables: ignored, reported
     EXTRA_PROPS.update({"run": "frontendStartup", "widget": 1, "brandNewMetric": 3.5})

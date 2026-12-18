@@ -13,8 +13,7 @@ from typing import Any
 
 from .config import Settings
 from .extract import chunks as _chunks
-from .garmin import (GarminApiError, GarminPersonalApi, fetch_activities, fetch_days, fetch_type_parents,
-                     type_chain)
+from .garmin import GarminApiError, GarminPersonalApi, fetch_activities, fetch_days, type_chain, type_index
 from .trilium.client import Trilium, label_values, labels as note_labels
 from .trilium.content import day_labels
 from .trilium.labels import TEMPLATE_MATCH_LABEL, day_has_data, tname
@@ -53,11 +52,7 @@ def _attempt(pub: Publisher, what: str, fn) -> Any:
 def run_pull(pub: Publisher, start: date, end: date) -> None:
     """Step 1: download Garmin's data for the range in bulk and store it on the notes."""
     acts = fetch_activities(pub.garmin, start, end)
-    try:
-        parents = fetch_type_parents(pub.garmin)
-    except GarminApiError as e:
-        parents = {}
-        pub.res.warnings.append(f"couldn't load Garmin's activity types (parent types not recorded): {e}")
+    types, unknown_parents = type_index(acts), set()
     days, failures = fetch_days(pub.garmin, start, end)
     if failures:
         pub.res.warnings.append(f"{len(failures)} Garmin request(s) failed (first: {failures[0]}); existing "
@@ -88,8 +83,12 @@ def run_pull(pub: Publisher, start: date, end: date) -> None:
                 if day_note is None:
                     pub.res.warnings.append(f"activity {aid}: its day note {d} didn't exist; created it")
                     day_note = day_notes[d] = pub.pull_day(d, days.get(d, {}), None)
-            pub.pull_activity(a, type_chain(a, parents), existing, day_note)
+            pub.pull_activity(a, type_chain(a, types, unknown_parents), existing, day_note)
         _attempt(pub, f"activity {aid}", one)
+    if unknown_parents:
+        pub.res.warnings.append(
+            f"Garmin parent type ID(s) {', '.join(map(str, sorted(unknown_parents)))} aren't known, so those "
+            "activities' #fitActivityTypes stop short: add them to GARMIN_CATEGORIES in coach/garmin.py")
 
 
 def run_render(pub: Publisher, start: date, end: date) -> None:
@@ -194,12 +193,6 @@ def check(settings: Settings, recent_days: int = 30) -> dict:
     stub = Publisher.__new__(Publisher)  # reuse template loading without a writable client
     stub.tri, stub._templates = tri, {}
     templates = Templates(tri, settings.templates_id, stub.load_template)
-    parents = {}
-    if garmin:
-        try:
-            parents = fetch_type_parents(garmin)
-        except GarminApiError as e:
-            out["garmin_activity_types"] = f"ERROR: {e}"
     out["day_template"] = (describe(templates.day.note_id, "") if templates.day.note_id
                            else "none - add #fitTemplateFor=day to a template to use one")
     if not settings.templates_id:
@@ -222,9 +215,10 @@ def check(settings: Settings, recent_days: int = 30) -> dict:
     seen: dict[str, Any] = {}
     today = date.today()
     recent = fetch_activities(garmin, today - timedelta(days=recent_days - 1), today) if garmin else []
+    types = type_index(recent)
     for a in recent:
         at = a.get("activityType") if isinstance(a.get("activityType"), dict) else {}
-        chain = type_chain(a, parents)
+        chain = type_chain(a, types)
         key = chain[0] if chain else repr(at)
         if key in seen:
             continue

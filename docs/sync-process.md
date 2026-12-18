@@ -37,12 +37,15 @@ The file labels are the record of which attachments belong to the sync. Anything
 note is the user's and is never read, changed or deleted.
 
 `#fitActivityTypes` exists so the render step can choose an activity's template without asking
-Garmin for its type hierarchy; it's refreshed on every pull.
+Garmin anything; it's refreshed on every pull. It's built from the activity's own type and parent
+type IDs (in Garmin's summary). A parent is named by another activity of that type in the same pull,
+or by the table of Garmin's top-level categories in `coach/garmin.py`; a parent ID found in neither is
+reported in a warning so it can be added there.
 
 ## Step 1: Pull (`--pull-garmin`)
 
 1. Get an API token and download Garmin's data for the range in bulk: the activity list (100
-   activities per request), the activity type hierarchy, and the daily endpoints (one request per
+   activities per request) and the daily endpoints (one request per
    day for the daily summary, plus a few range requests).
 2. Find the existing day and activity notes in the range: one search per month window, matched by
    `#fitDay` and `#garminActivityId`. An activity not found there (e.g. its `#startDate` was edited)
@@ -151,6 +154,6 @@ The coach reads the same CSV verbatim and is told so: weights are in whatever un
 | Run | Garmin requests | Trilium requests for an unchanged note |
 |---|---|---|
 | render only | none | none (the month-window search returns its labels) |
-| `--pull-garmin` | token, bulk lists and type hierarchy, one daily summary per day, one file per activity without one | none beyond the bulk search |
+| `--pull-garmin` | token, bulk lists, one daily summary per day, one file per activity without one | none beyond the bulk search |
 | `--pull-garmin --force-pull` | as above, plus every activity file | reads each stored summary and activity file to compare |
 | `--force-render` | as for the pull flags given | every note is re-rendered |
