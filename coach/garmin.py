@@ -230,3 +230,22 @@ def fetch_activities(api: GarminPersonalApi, start: date, end: date) -> list[dic
         if len(page) < 100:
             return out
         offset += 100
+
+
+def fetch_type_parents(api: GarminPersonalApi) -> dict[str, str]:
+    """typeKey -> parent typeKey, from Garmin's activity type list."""
+    types = _as_list(api.request("/activity-service/activity/activityTypes/simple"))
+    by_id = {t.get("typeId"): t.get("typeKey") for t in types}
+    return {t["typeKey"]: by_id[t["parentTypeId"]] for t in types
+            if t.get("typeKey") and by_id.get(t.get("parentTypeId"))}
+
+
+def type_chain(activity: dict, parents: dict[str, str]) -> list[str]:
+    """The activity's type and its parent types, most specific first (trail_running, running)."""
+    at = activity.get("activityType") if isinstance(activity.get("activityType"), dict) else {}
+    key = str(at.get("typeKey") or "").strip().lower()
+    out: list[str] = []
+    while key and key not in out and len(out) < 5:
+        out.append(key)
+        key = parents.get(key, "")
+    return out

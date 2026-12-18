@@ -12,9 +12,8 @@ from .common import SPLIT_M
 from .fit import decode, summarise
 from .gpx import summarise_gpx
 from .tcx import summarise_tcx
-from .version import PARSER_VERSION
 
-__all__ = ["ANALYSABLE", "SPLIT_M", "MIMES", "PARSER_VERSION", "analyse", "decode", "extract_original",
+__all__ = ["ANALYSABLE", "SPLIT_M", "MIMES", "analyse", "decode", "extract_original",
            "sniff", "summarise", "summarise_gpx", "summarise_tcx"]
 
 MIMES = {"fit": "application/vnd.ant.fit", "tcx": "application/vnd.garmin.tcx+xml",

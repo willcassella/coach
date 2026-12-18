@@ -124,6 +124,15 @@ class Trilium:
     def attachments(self, note_id: str) -> list[dict]:
         return self._call("GET", f"/notes/{note_id}/attachments") or []
 
+    def attachment(self, attachment_id: str) -> dict | None:
+        """An attachment's details (ownerId, title, mime, ...), or None if it doesn't exist."""
+        try:
+            return self._call("GET", f"/attachments/{attachment_id}")
+        except TriliumError as e:
+            if e.status == 404:
+                return None
+            raise
+
     def attachment_content(self, attachment_id: str) -> bytes:
         return self._call("GET", f"/attachments/{attachment_id}/content", raw=True)
 
@@ -167,6 +176,10 @@ class Trilium:
     def delete_attribute(self, note_id: str, attribute_id: str) -> None:
         self._require_scope(note_id)
         self._call("DELETE", f"/attributes/{attribute_id}")
+
+    def delete_attachment(self, note_id: str, attachment_id: str) -> None:
+        self._require_scope(note_id)
+        self._call("DELETE", f"/attachments/{attachment_id}")
 
     def put_attachment(self, note_id: str, title: str, mime: str, content: bytes,
                        attachment_id: str | None = None) -> dict:

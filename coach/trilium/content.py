@@ -172,19 +172,12 @@ def _map_link(loc: str | None) -> Link | None:
     return Link(GOOGLE_MAPS_URL.format(loc=loc), loc) if loc else None
 
 
-SETS_CSV_HINT = ("Exercises as detected by the watch. To use your corrections, attach the file from Garmin "
-                 "Connect's “Download Splits to CSV” to this note (and link it in your Notes).")
-
-
-def _weight_cell(s: dict) -> str:
-    if s.get("bodyweight"):
-        return "Bodyweight"
-    return f"{s['weight_kg']:.1f} kg" if s.get("weight_kg") else ""  # lb entries make long decimals
+WATCH_SETS_NOTE = "Exercises as detected by the watch."
 
 
 def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, fit_error: str | None,
-                 info: str | None = None, edited_sets: list[dict] | None = None,
-                 edited_file: str | None = None) -> Doc:
+                 info: str | None = None, corrected: tuple[str, list[str], list[list[str]]] | None = None) -> Doc:
+    """`corrected`: (file name, header, rows) of the corrected sets CSV, shown verbatim."""
     g = lbl.get
     doc = Doc().p(GENERATED_BY, italic=True)
     if a.get("activityId") is not None:
@@ -233,17 +226,16 @@ def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, fit_error: str 
             doc.h(2, "Laps").table(["Lap", "Distance", "Time", "Avg HR", "Max HR"], [[
                 l["n"], (f"{l['distance_m'] / 1000:.2f} km" if l.get("distance_m") else ""),
                 fmt_duration(l.get("seconds")), l.get("avg_hr") or "", l.get("max_hr") or ""] for l in laps])
-        if fit.get("sets") and not edited_sets:
-            doc.h(2, "Sets").p(SETS_CSV_HINT, italic=True).table(["Set", "Exercise", "Reps", "Weight", "Time"], [[
-                s["n"], s.get("exercise", "").title(), s.get("reps") or "", _weight_cell(s),
+        if fit.get("sets") and not corrected:
+            doc.h(2, "Sets").p(WATCH_SETS_NOTE, italic=True).table(["Set", "Exercise", "Reps", "Weight", "Time"], [[
+                s["n"], s.get("exercise", "").title(), s.get("reps") or "",
+                f"{s['weight_kg']} kg" if s.get("weight_kg") else "",
                 fmt_duration(s.get("seconds"))] for s in fit["sets"]])
     elif fit_error:
         doc.p(f"The original file could not be analysed: {fit_error}", italic=True)
     elif info:
         doc.p(info, italic=True)
-    if edited_sets:
-        doc.h(2, "Sets").p(f"As corrected in Garmin Connect (from {edited_file}).", italic=True).table(
-            ["Set", "Exercise", "Reps", "Weight", "Time", "Rest"], [[
-                s["n"], s.get("exercise") or "", s.get("reps") or "", _weight_cell(s),
-                fmt_duration(s.get("seconds")), fmt_duration(s.get("rest_seconds"))] for s in edited_sets])
+    if corrected:
+        name, header, rows = corrected
+        doc.h(2, "Corrected sets").p(f"From {name}.", italic=True).table(header, rows)
     return doc

@@ -12,23 +12,30 @@ import json
 from typing import Any
 
 # Internal (short) label names; written to Trilium via tname().
+# Data labels written by the render step (outputs only; see docs/sync-process.md).
 DAY_LABELS = (
     "day", "steps", "floors", "activeKcal", "totalKcal", "restingHr", "minHr", "maxHr",
     "intensityMinutes", "stressAvg", "bodyBatteryHigh", "bodyBatteryLow", "bodyBatteryCharged",
     "bodyBatteryDrained", "spo2Avg", "respirationAvg", "sleepScore", "sleepHours", "deepSleepHours",
     "lightSleepHours", "remSleepHours", "awakeHours", "sleepStart", "sleepEnd", "hrvLastNight",
     "hrvWeeklyAvg", "hrvStatus", "weightKg", "bodyFatPct", "vo2max", "fitnessAge",
-    "hydrationMl", "startDate", "summaryTitle", "calendar:title", "renderStamp", "syncHash",
+    "hydrationMl", "startDate", "summaryTitle", "calendar:title",
 )
 
 
 ACTIVITY_LABELS = (
-    "activityId", "name", "activityType", "startDate", "startTime", "endDate", "endTime", "durationMin",
+    "activityId", "activityType", "startDate", "startTime", "endDate", "endTime", "durationMin",
     "movingMin", "distanceKm", "avgPaceMinPerKm", "avgSpeedKmh",
     "avgHr", "maxHr", "calories", "aerobicTe", "anaerobicTe", "trainingLoad", "elevationGainM",
     "hrDecouplingPct", "zone1Min", "zone2Min", "zone3Min", "zone4Min", "zone5Min", "startLoc", "endLoc",
-    "geolocation", "sets", "setsCsv", "summaryHash", "renderStamp", "syncHash",
+    "geolocation", "sets",
 )
+
+# Bookkeeping labels: which attachments are the sync's, what the stamp is computed from, and the
+# stamp itself. Set by the pull and render steps (and #fitSplitsFile by the user / upload widget).
+SUMMARY_FILE, SUMMARY_HASH = "summaryFile", "summaryHash"                  # garmin...
+ACTIVITY_FILE, ANALYSIS_FILE, SPLITS_FILE = "activityFile", "analysisFile", "splitsFile"
+ACTIVITY_TYPES, NAME, RENDER_STAMP = "activityTypes", "name", "renderStamp"
 
 
 # Day metrics that only exist if something was actually recorded or logged. Garmin fills in other
@@ -53,7 +60,7 @@ BUILTIN = {"startDate", "startTime", "endDate", "endTime", "calendar:title", "ge
 
 # Garmin IDs, Garmin/Firstbeat proprietary scores and our own sync bookkeeping -> "garmin" prefix.
 GARMIN_SPECIFIC = {
-    "activityId", "name", "setsCsv", "syncHash", "summaryHash", "renderStamp",
+    "activityId", "summaryFile", "summaryHash",
     "aerobicTe", "anaerobicTe", "trainingLoad",
     "bodyBatteryHigh", "bodyBatteryLow", "bodyBatteryCharged", "bodyBatteryDrained",
     "stressAvg", "sleepScore", "hrvStatus", "fitnessAge",
@@ -69,15 +76,16 @@ DEFAULT_TEMPLATE_KEY = "default"
 DAY_TEMPLATE_KEY = "day"
 
 
-# Bump when note rendering or labels change, so existing notes are refreshed on the next run.
-RENDER_VERSION = "16"
+# Bump on any code change that affects a rendered note (layout, labels, the file parser, the analysis),
+# so every note is re-rendered on the next run.
+RENDER_VERSION = "1"
 
 
-def render_stamp(template_id: str | None) -> str:
-    """What a note was last rendered with: render version, file-parser version and template. If a
-    note's #garminRenderStamp still matches, re-rendering it from stored data would change nothing."""
-    from ..activity_files import PARSER_VERSION
-    return _hash(RENDER_VERSION, PARSER_VERSION, template_id)[:12]
+def render_stamp(template_id: str | None, summary_hash: str | None, activity_file: str | None,
+                 analysis_file: str | None, splits_file: str | None) -> str:
+    """Everything a rendered note depends on. If a note's #fitRenderStamp equals this, rendering it
+    again would change nothing. All inputs are label values, so checking costs no requests."""
+    return _hash(RENDER_VERSION, template_id, summary_hash, activity_file, analysis_file, splits_file)
 
 
 def tname(name: str) -> str:

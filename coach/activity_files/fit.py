@@ -7,7 +7,6 @@ from typing import Any
 from garmin_fit_sdk import Decoder, Stream
 
 from .common import SPLIT_M, SEMICIRCLE, _decoupling, _endpoints, _num, _splits
-from .version import PARSER_VERSION
 
 def decode(fit: bytes) -> dict[str, list[dict]]:
     stream = Stream.from_byte_array(bytearray(fit))
@@ -30,7 +29,7 @@ def summarise(fit: bytes) -> dict:
     msgs = decode(fit)
     session = (msgs.get("session_mesgs") or [{}])[0]
     records = msgs.get("record_mesgs") or []
-    out: dict[str, Any] = {"parser_version": PARSER_VERSION}
+    out: dict[str, Any] = {}
 
     out["session"] = {k: v for k, v in {
         "sport": session.get("sport"), "sub_sport": session.get("sub_sport"),

@@ -1,29 +1,33 @@
 """Read-only access to the fitness data the sync keeps in Trilium, for the coach's MCP tools.
 
 Day notes carry daily metrics as labels (#fitSteps, #garminSleepScore, ...), activity notes carry
-per-activity labels plus `garmin-activity.json` (Garmin's summary and the analysis of the original
-file). Values are returned under their short internal names (steps, sleepScore, distanceKm, ...).
+per-activity labels plus attachments named by labels: Garmin's summary (#garminSummaryFile), the
+sync's analysis of the activity file (#fitAnalysisFile) and corrected sets (#fitSplitsFile). Values are returned under their short internal names (steps, sleepScore, distanceKm, ...).
 """
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import statistics
 from datetime import date, timedelta
 from typing import Any
 
 from ..extract import chunks
-from .client import Trilium, labels as note_labels
+from .client import Trilium, TriliumError, labels as note_labels
 from .content import GARMIN_ACTIVITY_URL
-from .labels import ACTIVITY_LABELS, DAY_LABELS, tname
+from .labels import (ACTIVITY_FILE, ACTIVITY_LABELS, ACTIVITY_TYPES, ANALYSIS_FILE, DAY_LABELS, NAME, RENDER_STAMP,
+                     SPLITS_FILE, SUMMARY_FILE, SUMMARY_HASH, tname)
 from .profile import html_to_text
-from ..activity_files.sets_csv import parse_sets_csv
-from .files import ANALYSIS, SUMMARY, owned_files, sets_csvs
 from .render import NOTES_HEADING, Format
 
 DAY_REV = {tname(n): n for n in DAY_LABELS}
 ACT_REV = {tname(n): n for n in ACTIVITY_LABELS}
-HIDDEN = {"name", "geolocation", "setsCsv", "syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
+# Sync bookkeeping (file IDs, hashes, stamp): not shown to the model.
+BOOKKEEPING = {tname(n) for n in (SUMMARY_FILE, SUMMARY_HASH, ACTIVITY_FILE, ANALYSIS_FILE, SPLITS_FILE,
+                                  ACTIVITY_TYPES, NAME, RENDER_STAMP)}
+HIDDEN = {"geolocation", "summaryTitle", "calendar:title", "day", "activityId"}
 
 
 def _val(v: str) -> Any:
@@ -134,27 +138,36 @@ class FitData:
         if note is None:
             return {"id": activity_id, "message": "No such activity in Trilium."}
         out = self.activity_row(note)
-        files = owned_files(self.tri.content(note["noteId"]), self.tri.attachments(note["noteId"]), "activity")
-        def load(role):
-            att = files.owned.get(role)
-            return json.loads(self.tri.attachment_content(att["attachmentId"])) if att else None
-        stored, derived = load(SUMMARY) or {}, load(ANALYSIS) or {}
-        if stored or derived:
-            analysis = derived.get("file_analysis") or {}
-            for k in ("laps", "splits", "hr_zones", "sets", "session", "source_format"):
-                if analysis.get(k):
-                    out[k] = analysis[k]
-            if stored.get("description"):
-                out["description"] = stored["description"]
-        # Sets the user corrected in Garmin Connect, from its CSV export attached to the note (newest).
-        edited = next((p for a in reversed(sets_csvs(files))
-                       if (p := parse_sets_csv(self.tri.attachment_content(a["attachmentId"])))), None)
-        if edited:
-            out["sets"], out["sets_source"] = edited, "corrected by the user in Garmin Connect (accurate)"
+        lb = note_labels(note)
+
+        def file(label: str) -> bytes | None:
+            """An attachment named by a file label, if it's there."""
+            fid = lb.get(tname(label), {}).get("value")
+            try:
+                return self.tri.attachment_content(fid) if fid else None
+            except TriliumError:
+                return None
+
+        summary = json.loads(file(SUMMARY_FILE) or b"{}")
+        analysis = json.loads(file(ANALYSIS_FILE) or b"{}") or {}
+        for k in ("laps", "splits", "hr_zones", "sets", "session", "source_format"):
+            if analysis.get(k):
+                out[k] = analysis[k]
+        if summary.get("description"):
+            out["description"] = summary["description"]
+        # Sets the user corrected in Garmin Connect: Garmin's CSV export (#fitSplitsFile), verbatim.
+        corrected = file(SPLITS_FILE)
+        if corrected:
+            rows = list(csv.DictReader(io.StringIO(corrected.decode("utf-8-sig", "replace"))))
+            out["sets"] = [r for r in rows if any((v or "").strip() for v in r.values())]
+            out["sets_source"] = ("corrected by the user in Garmin Connect (accurate). Verbatim from Garmin's CSV "
+                                  "export: values are text as Garmin wrote them, weights in the units shown "
+                                  "(e.g. '88.5 kg' or '195 lbs')")
         elif out.get("sets"):
             out["sets_source"] = "detected automatically by the watch (exercise names may be wrong)"
         out["user_notes"] = self.user_notes(note)
-        out["units"] = "all metric: splits are per km; distance_m in metres, seconds, weight_kg"
+        out["units"] = ("all metric: splits are per km; distance_m in metres, seconds, weight_kg "
+                        "(except corrected sets, which are verbatim - see sets_source)")
         return out
 
     def weekly_training(self, weeks: int) -> dict:
@@ -265,7 +278,7 @@ class FitData:
             rows.append({"note_id": n["noteId"], "title": n.get("title"),
                          "labels": {k: v["value"] for k, v in lb.items()
                                     if (k.startswith(("fit", "garmin")) or k in ("startDate", "startTime"))
-                                    and k not in (tname("syncHash"), tname("summaryHash"))}})
+                                    and k not in BOOKKEEPING}})
         return {"query": query, "results": rows, "truncated": len(hits) > limit}
 
     def data_status(self) -> dict:

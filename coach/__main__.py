@@ -16,13 +16,15 @@ def main() -> None:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     p = argparse.ArgumentParser(prog="coach")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sa = sub.add_parser("sync-activities", help="Sync day/activity notes in Trilium (re-render, or --pull-garmin)")
+    sa = sub.add_parser("sync-activities", help="Sync day/activity notes in Trilium (pull from Garmin with --pull-garmin, then re-render)")
     sa.add_argument("--pull-garmin", action="store_true",
-                    help="Fetch data from Garmin and create/update notes. Without it, existing notes are "
-                         "re-rendered from the data stored on them.")
-    sa.add_argument("--force", action="store_true",
-                    help="Skip no shortcuts: re-analyse files, re-render and compare every note in depth "
-                         "(only real differences are written); with --pull-garmin, re-download files too")
+                    help="Download Garmin's data for the range and store it on the notes (creating them as "
+                         "needed). Without it, nothing is sent to Garmin.")
+    sa.add_argument("--force-pull", action="store_true",
+                    help="With a pull flag: re-download every activity file and rewrite stored summaries "
+                         "that differ from Garmin's")
+    sa.add_argument("--force-render", action="store_true",
+                    help="Re-render every note in the range, whatever its render stamp")
     sa.add_argument("--days", type=int, help="The last N days, ending today or at --end")
     sa.add_argument("--start", help="First date (YYYY-MM-DD); give --start or --days")
     sa.add_argument("--end", help="Last date (YYYY-MM-DD, default today)")
@@ -34,11 +36,14 @@ def main() -> None:
     if args.cmd == "sync-activities":
         if not (args.days or args.start):
             sa.error("give a range: --days N or --start YYYY-MM-DD")
+        if args.force_pull and not args.pull_garmin:
+            sa.error("--force-pull needs a pull flag (--pull-garmin)")
         from datetime import date
         from .sync import sync_activities
         print(json.dumps(sync_activities(settings, start=date.fromisoformat(args.start) if args.start else None,
                                          end=date.fromisoformat(args.end) if args.end else None,
-                                         days=args.days, pull_garmin=args.pull_garmin, force=args.force),
+                                         days=args.days, pull_garmin=args.pull_garmin,
+                                         force_pull=args.force_pull, force_render=args.force_render),
                          indent=2))
     elif args.cmd == "sync-check":
         from .sync import check

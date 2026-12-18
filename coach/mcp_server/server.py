@@ -34,7 +34,8 @@ what the user wrote about a day. Their own notes on days and activities ("user_n
 context: how they felt, niggles, why a session was cut short.
 
 Strength "sets" have a "sets_source". If it says the user corrected them in Garmin Connect, they
-are accurate. Otherwise they come from the watch's automatic exercise detection, which is often
+are accurate, and they're Garmin's CSV export verbatim: text values in the units Garmin wrote (weights
+may be "88.5 kg" or "195 lbs") - the one exception to everything being metric. Otherwise they come from the watch's automatic exercise detection, which is often
 wrong: if the activity's user_notes list exercises, sets, reps or weights, those are correct, so use
 them instead and keep the watch's numbers only for anything the notes don't cover; if the notes don't
 mention exercises, treat the watch's exercise names as guesses (rep counts and timing are more

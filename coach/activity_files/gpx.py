@@ -7,7 +7,6 @@ from datetime import datetime
 from typing import Any
 
 from .common import SPLIT_M, _decoupling, _endpoints, _f, _haversine, _splits, _t, _when
-from .version import PARSER_VERSION
 
 def summarise_gpx(data: bytes) -> dict:
     """GPX holds positions and times (plus elevation, and HR/cadence in Garmin's extension);
@@ -36,7 +35,7 @@ def summarise_gpx(data: bytes) -> dict:
     hrs = [r["heart_rate"] for r in records if r.get("heart_rate")]
     elev = [r["enhanced_altitude"] for r in records if r.get("enhanced_altitude") is not None]
     ascent = sum(max(0.0, b - a) for a, b in zip(elev, elev[1:])) if elev else None
-    out: dict[str, Any] = {"parser_version": PARSER_VERSION, "source_format": "gpx"}
+    out: dict[str, Any] = {"source_format": "gpx"}
     out["session"] = {k: v for k, v in {
         "distance_m": round(dist, 1) if records else None,
         "elapsed_s": (timed[-1]["timestamp"] - timed[0]["timestamp"]).total_seconds() if len(timed) > 1 else None,

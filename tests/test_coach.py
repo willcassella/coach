@@ -70,7 +70,7 @@ def main():
 
         dm = await call("get_daily_metrics", {"start_date": (today - timedelta(days=6)).isoformat()})
         assert len(dm["days"]) == 7 and all("restingHr" in d and "sleepScore" in d for d in dm["days"]), dm["days"][0]
-        assert not any(k in dm["days"][0] for k in ("syncHash", "summaryTitle", "calendar:title"))
+        assert not any(k in dm["days"][0] for k in ("renderStamp", "summaryTitle", "calendar:title"))
 
         dd = await call("get_day_detail", {"date": today.isoformat()})
         assert dd["user_notes"].endswith("Slept badly, legs heavy."), dd["user_notes"]

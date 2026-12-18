@@ -81,13 +81,14 @@ Activities
             └── Strength        activity note: sets / reps / weight from the FIT file
 ```
 
-- **You can rename activity notes.** The sync remembers the Garmin name it last wrote (`#garminName`); if the note's title no longer matches it, the title is yours and is never changed. Otherwise a rename in Garmin Connect carries over on the next `--pull-garmin`. To hand a title back to the sync, rename the note to its `#garminName`.
+- **You can rename activity notes.** The sync remembers the Garmin name it last wrote (`#fitName`); if the note's title no longer matches it, the title is yours and is never changed. Otherwise a rename in Garmin Connect carries over on the next `--pull-garmin`. To hand a title back to the sync, rename the note to its `#fitName`.
 - **Everything is metric**, close to what Garmin reports (it sends metres, seconds, grams and m/s): km, kg, min/km, km/h, metres, ml. Splits are per kilometre. The coach converts to your preferred units when it talks to you, following your profile note.
 - **Labels hold the data, in two namespaces**, so they can never collide with Trilium's built-in attributes:
   - `#fit…` is general fitness data: `#fitDay`, `#fitSteps`, `#fitRestingHr`, `#fitHrvLastNight` (ms), `#fitSleepHours`, `#fitWeightKg`, `#fitVo2max`, `#fitActivityType`, `#fitDistanceKm`, `#fitAvgPaceMinPerKm`, `#fitAvgHr`, `#fitZone2Min`, `#fitHrDecouplingPct`, `#fitStartLoc`, `#fitEndLoc` and so on.
-  - `#garmin…` is Garmin IDs, Garmin-proprietary scores and sync bookkeeping: `#garminActivityId`, `#garminSleepScore`, `#garminBodyBattery…`, `#garminStressAvg`, `#garminHrvStatus`, `#garminFitnessAge`, `#garminTrainingLoad`, `#garminAerobicTe`/`#garminAnaerobicTe`, `#garminSyncHash`.
+  - `#garmin…` is Garmin IDs, Garmin-proprietary scores and sync bookkeeping: `#garminActivityId`, `#garminSleepScore`, `#garminBodyBattery…`, `#garminStressAvg`, `#garminHrvStatus`, `#garminFitnessAge`, `#garminTrainingLoad`, `#garminAerobicTe`/`#garminAnaerobicTe`.
+  - Sync bookkeeping (which attachments are the sync's and what each note was rendered from) is described in [docs/sync-process.md](docs/sync-process.md).
   - You can search them, e.g. `#garminSleepScore < 60` or `#fitDistanceKm > 16`.
-  - The only unprefixed labels are the Trilium built-ins used on purpose: `startDate`/`startTime`/`endDate`/`endTime` and `calendar:title`.
+  - The only unprefixed labels are the Trilium built-ins used on purpose: `startDate`/`startTime`/`endDate`/`endTime` , `calendar:title` and `geolocation`.
 - **Calendar.**
   - Activity notes are timed events. Day notes are all-day events titled with the day's numbers ("Sleep 82 · RHR 52 · HRV 45 · 8.4k steps"). In the tree, day notes stay "16 - Wednesday".
   - The Calendar collection searches nested notes, so everything shows up under the year/month/day folders.
@@ -111,11 +112,12 @@ Activities
   - TCX and GPX files are analysed too: splits, HR decoupling, and laps for TCX. For GPX, distance is computed from the track coordinates. HR zone times only appear when the file records them, which watch-recorded FIT files do.
   - Other formats are attached as-is, with a note that detailed analysis isn't available.
 - **Start and end locations.** `#fitStartLoc` and `#fitEndLoc` hold `"lat,lon"` in decimal degrees, from Garmin's activity summary or, failing that, the original file.
-- **Attachments.** Garmin's data is stored exactly as received: `garmin-daily.json` on day notes (each endpoint's response for that day) and `garmin-activity.json` on activity notes, plus the original activity file (FIT, TCX or GPX, with the full GPS track). Anything the sync works out itself (file analysis, the activity type's parent types) goes in `coach-analysis.json` or the note text, never into Garmin's files.
-- **Corrected strength sets.** Garmin's watch guesses each exercise, and corrections you make in Garmin Connect aren't available through the Personal API. To use them, open the activity on the Garmin Connect website, click **Download Splits to CSV**, attach that file to the activity note, and link it in your Notes (so Trilium keeps it). The next sync, scheduled or by hand, notices it, shows your corrected sets (with rest times) instead of the watch's. The coach reads the same CSV and treats those sets as accurate; the Garmin JSON is left exactly as it came. Re-export and replace the attachment after further edits. The sync only reads the CSV.
-- **Your own attachments are safe.** The sync's attachments are the ones linked under **Files** above "Notes"; that list is how it knows which are its own (it also keeps Trilium from erasing them). Anything else on the note is yours, whatever its name or type: the sync never reads, analyses, replaces or lists it. Link your own files from your Notes section so Trilium doesn't erase them after 30 days. You can rename the sync's attachments; they're updated by ID.
-- **Deleted attachments come back.** If the original file is gone, a render says so and marks the activity, and the next `--pull-garmin` downloads it again.
-- **Only changed notes are rewritten.** Notes whose output and labels are unchanged are skipped (a `#garminSyncHash` label records what was written), so Trilium doesn't pile up revisions. Existing notes are found by exact lookup (`#fitDay="…"`, `#garminActivityId="…"`), so re-running a range never creates duplicates. If duplicates already exist, the oldest is kept and the others are listed as warnings.
+- **Attachments.** Garmin's data is stored exactly as received: `garmin-daily.json` on day notes (each endpoint's response for that day) and `garmin-activity.json` on activity notes, plus the original activity file (FIT, TCX or GPX, with the full GPS track). What the sync works out itself goes in `coach-analysis.json` or the note text, never into Garmin's files. Labels name each of these by attachment ID (`#garminSummaryFile`, `#fitActivityFile`, `#fitAnalysisFile`), and the **Files** table at the bottom of the generated part links them all (so Trilium doesn't erase them).
+- **Corrected sets.** Garmin's watch guesses each strength exercise, and corrections you make in Garmin Connect aren't available through the Personal API. To use them, open the activity on the Garmin Connect website, click **Download Splits to CSV**, and upload it with the widget below (or attach it yourself, set `#fitSplitsFile` to its attachment ID and delete `#fitRenderStamp`). The next sync shows it verbatim under *Corrected sets* instead of the watch's sets and lists it in **Files**; the coach reads it verbatim too (weights in the units Garmin wrote). Removing the label goes back to the watch's sets.
+- **Upload widget.** `trilium/strength-sets-widget.jsx` (Preact, Trilium v0.101+) shows a drop zone on notes with `#fitCorrectSetsWidget` (put it on any template you like; notes inherit it). Dropping a file (or **Upload CSV…**) attaches it, or replaces the one `#fitSplitsFile` points at, and deletes `#fitRenderStamp` so the next sync re-renders the note. It doesn't check the file or edit the note's text. To install, use Insert child note → Code → Widget (or a JSX code note with `#widget`), paste the file in, and reload Trilium.
+- **Your own attachments are safe.** The sync's attachments are the ones its labels name; anything else on the note is yours, whatever its name or type, and the sync never reads, changes or lists it. Link your own files from your Notes section so Trilium doesn't erase them after 30 days. You can rename the sync's attachments. A copied note gets its own copies of the files on its next render.
+- **Deleted attachments come back.** If the activity file is gone, a render says so and drops its label, and the next `--pull-garmin` downloads it again. A missing Garmin summary is reported; a pull doesn't recreate it unless Garmin's data has changed or you use `--force-pull`.
+- **Only changed notes are re-rendered.** Each note's `#fitRenderStamp` is a hash of everything it's rendered from (render version, template, Garmin summary, file IDs); a note whose stamp still matches is skipped without reading anything, and a re-render writes only real differences, so Trilium doesn't pile up revisions. Notes are found by `#fitDay` and `#garminActivityId`, so re-running a range never creates duplicates. If duplicates already exist, the oldest is used and the others are listed as warnings.
 - **Partial Garmin failures don't lose data.** If any Garmin request fails during a run, existing day notes are left as they are until the next run, so no metrics are removed.
 - **Scoped writes.** Trilium ETAPI tokens can access everything. The sync client only writes to notes it has confirmed are inside `FITNESS_ACTIVITIES_NOTE_ID`, and refuses anything else. Your journal is never written to.
 
@@ -136,22 +138,23 @@ Activities
 
 Each sync runs once and exits; the `coach` container must be up (`docker compose up -d`). Run it by hand, or on a schedule (see [Running on a server](#running-on-a-server)).
 
-### Two kinds of sync
+### Pull and render
 
-`coach sync-activities` works on a range you give: `--days N` (the last N days, ending today or at `--end`) or `--start`/`--end`.
+`coach sync-activities` works on a range you give: `--days N` (the last N days, ending today or at `--end`) or `--start`/`--end`. Each run renders; `--pull-garmin` first brings in Garmin's data. The full process is in [docs/sync-process.md](docs/sync-process.md).
 
-| Command | Garmin | Notes |
+| Flag | Garmin | What it does |
 |---|---|---|
-| `sync-activities` | 3 requests: token, activity type list, activity list (reports activities missing from Trilium) | Re-renders existing notes from their stored data. Notes whose `#garminRenderStamp` matches (same render version, parser version and template) are skipped without reading anything. |
-| `sync-activities --pull-garmin` | 1 request per day + a few range requests + the activity list (about 1 per 100 activities) + the original file of each new or changed activity | Creates and updates notes from fresh data. A day note is rewritten only if its output changed. An activity whose Garmin summary is unchanged (and whose summary-based labels are intact) is skipped without downloading its file. |
-| `… --force` (with or without `--pull-garmin`) | as above; with `--pull-garmin`, every original file is downloaded again | Skips no shortcuts: re-analyses files, re-renders every note and compares content, labels, template link and attachment bytes, then writes only real differences. Without `--pull-garmin`, it works from the stored data and files. |
+| *(none)* | nothing at all | Re-renders the notes in the range whose `#fitRenderStamp` no longer matches (a code, template or file change). Unchanged notes cost nothing. |
+| `--pull-garmin` | 1 request per day + a few range requests + the activity list (about 1 per 100 activities) + the file of each activity that doesn't have one yet | Stores Garmin's data on the notes, creating them as needed, then renders. A changed summary (rename, description, more data) re-renders that note; unchanged ones cost nothing beyond the bulk downloads. |
+| `--force-pull` (with `--pull-garmin`) | as above, plus every activity file again | Re-downloads every activity file and rewrites any stored summary that differs from Garmin's. |
+| `--force-render` | as for the other flags | Re-renders every note in the range, writing only real differences. |
 
 Typical use:
 - **After a code or template change:** `sync-activities --start 2019-01-01`. Only notes affected by the change are re-rendered.
-- **On a schedule:** `sync-activities --pull-garmin --days 7`. Unchanged activities cost nothing beyond the activity list. Daily data still costs one request per day: as far as I can tell, Garmin's API offers no way to ask whether a day changed without fetching it.
-- **When something looks wrong:** add `--force`, plus `--pull-garmin` if you also want fresh data and files from Garmin.
+- **On a schedule:** `sync-activities --pull-garmin --days 7`. Daily data costs one request per day: as far as I can tell, Garmin's API offers no way to ask whether a day changed without fetching it.
+- **When something looks wrong:** add `--force-render`, and `--pull-garmin --force-pull` if you also want fresh files from Garmin.
 
-An original activity file never changes after upload. Edits in Garmin Connect (name, type, description) show up in the activity summary, which pull mode compares on every run, so the stored files and JSON stay current without re-downloading.
+An original activity file never changes after upload. Edits in Garmin Connect (name, type, description) show up in the activity summary, which a pull compares on every run, so the stored data stays current without re-downloading files.
 
 The report printed at the end includes `garmin_requests`, the number of requests made to Garmin's API.
 
@@ -233,7 +236,7 @@ The coach is a standard MCP server over stdio, so any MCP-capable client can lau
 ## Maintenance
 
 - **Garmin key expiry:** Garmin emails you about a week before the key expires. Create a new key, replace `secrets/garmin_api_key`, and the next sync uses it.
-- **After changing templates or upgrading:** run `coach sync-activities` without `--pull-garmin` over the affected range to re-render notes from their stored data.
+- **After changing templates or upgrading:** run `coach sync-activities` without `--pull-garmin` over the affected range; notes whose inputs changed are re-rendered.
 
 ## Troubleshooting
 
@@ -246,7 +249,7 @@ The coach is a standard MCP server over stdio, so any MCP-capable client can lau
 
 The tests run without network access, using fake Garmin and Trilium servers and synthetic FIT/TCX/GPX files. Install the dependencies with `pip install .` (Python 3.10+).
 
-- `python -m tests.test_sync`: the sync end to end. Covers the tree layout, labels, attachments and their links (which ones are the sync's, your own files, renamed and deleted ones), preserving your Notes section, skipping unchanged notes, duplicates, deleted folders, partial Garmin failures, template matching, render vs. pull mode, the write guard and Markdown templates.
+- `python -m tests.test_sync`: the sync end to end. Covers the tree layout, labels, render stamps (what does and doesn't trigger a re-render), `--force-pull`/`--force-render`, file ownership by label (your own files, renamed, missing and copied ones), corrected sets, preserving your Notes section, titles, duplicates, deleted folders, partial Garmin failures, template matching, the write guard and Markdown templates.
 - `python -m tests.test_sync_import`: imported history. Empty days and months are skipped, and TCX/GPX originals are handled.
 - `python -m tests.test_coach`: every coach tool against data written by the sync, and that the coach never writes.
 - `python -m tests.test_calendars` / `python -m tests.test_profile`: calendar parsing, and loading the profile over ETAPI.

@@ -129,6 +129,9 @@ def make_handler(store: Store):
                     return self._send(200, [{k: v for k, v in a.items() if k != "content"}
                                             for a in store.attachments.values() if a["ownerId"] == n["noteId"]])
                 return self._send(200, store.public(n))
+            m = re.fullmatch(r"/etapi/attachments/(\w+)", p)
+            if m and m.group(1) in store.attachments:
+                return self._send(200, {k: v for k, v in store.attachments[m.group(1)].items() if k != "content"})
             m = re.fullmatch(r"/etapi/attachments/(\w+)/content", p)
             if m and m.group(1) in store.attachments:
                 store.attachment_reads += 1
@@ -208,6 +211,10 @@ def make_handler(store: Store):
             if m:
                 for n in store.notes.values():
                     n["attributes"] = [a for a in n["attributes"] if a["attributeId"] != m.group(1)]
+                return self._send(204)
+            m = re.fullmatch(r"/etapi/attachments/(\w+)", self.path)
+            if m and m.group(1) in store.attachments:
+                del store.attachments[m.group(1)]
                 return self._send(204)
             self._send(404)
     return H

@@ -6,7 +6,6 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 from .common import SPLIT_M, _decoupling, _endpoints, _f, _splits, _t, _when
-from .version import PARSER_VERSION
 
 def summarise_tcx(data: bytes) -> dict:
     root = ET.fromstring(data)
@@ -40,7 +39,7 @@ def summarise_tcx(data: bytes) -> dict:
     hrs = [r["heart_rate"] for r in records if r.get("heart_rate")]
     timer = sum(l.get("seconds", 0) for l in laps) or None
     dist = sum(l.get("distance_m", 0) for l in laps) or (records[-1]["distance"] if records and records[-1].get("distance") else None)
-    out: dict[str, Any] = {"parser_version": PARSER_VERSION, "source_format": "tcx"}
+    out: dict[str, Any] = {"source_format": "tcx"}
     out["session"] = {k: v for k, v in {
         "sport": (act.get("Sport") or "").lower() or None, "distance_m": dist, "timer_s": timer,
         "avg_hr": round(sum(hrs) / len(hrs)) if hrs else None, "max_hr": max(hrs) if hrs else None,
