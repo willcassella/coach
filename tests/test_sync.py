@@ -370,13 +370,6 @@ def main():
     assert rep["day_template"]["title"] == "Fitness template", rep["day_template"]
     print("check sample:", json.dumps(rep["existing_notes_sample"])[:300])
 
-    # ------------------------------------------------------------ labels from older versions are removed
-    run["attributes"].append({"attributeId": "legacy1", "noteId": run["noteId"], "type": "label",
-                              "name": "fitDistanceMi", "value": "4.97", "isInheritable": False})
-    sync_activities(s, days=7, force=True)
-    assert not store.label(run, "fitDistanceMi"), "retired imperial label removed"
-    assert not any(store.label(n, "fitWeightLb") for n in store.notes.values())
-
     # ------------------------------------------------------------ attachment ownership comes from the Files links
     import re as _re
 
@@ -434,27 +427,6 @@ def main():
     fit_id = new_fit[0]["attachmentId"]
     ours = {fit_id, sum_id, ana_id}
 
-    # Old notes (no Files links): taken over by name if unambiguous ...
-    for x in (gpx_id, json_id):
-        del store.attachments[x]
-    run["content"] = _re.sub(r"attachmentId=\w+", "attachmentId=gone", run["content"])
-    store.attachments[sum_id]["title"] = "garmin-activity.json"
-    store.attachments[fit_id]["title"] = "123_ACTIVITY.fit"
-    n_before = len(store.attachments)
-    r = sync_activities(s, days=7, force=True)
-    assert not r["errors"] and len(store.attachments) == n_before, r
-    assert linked_ids(run) == ours
-    # ... and left alone, with an error, if not.
-    run["content"] = _re.sub(r"attachmentId=\w+", "attachmentId=gone", run["content"])
-    extra = user_att(run, "other.fit", "application/vnd.ant.fit", b"x")
-    before = run["content"]
-    r = sync_activities(s, days=7, force=True)
-    assert any("can't tell which attachments" in e and "other.fit" in e for e in r["errors"]), r["errors"]
-    assert run["content"] == before and len(store.attachments) == n_before + 1
-    del store.attachments[extra]
-    sync_activities(s, days=7, force=True)
-    assert linked_ids(run) == ours
-
     # Links to another note's attachments (e.g. in a copied note) don't make them this note's.
     walk_ids = set(atts_of(walk))
     for mine, other in zip(sorted(ours, key=lambda i: store.attachments[i]["mime"]),
@@ -462,9 +434,12 @@ def main():
         run["content"] = run["content"].replace(mine, other)
     assert linked_ids(run) == walk_ids
     walk_bytes = {i: store.attachments[i]["content"] for i in walk_ids}
-    r = sync_activities(s, days=7, force=True)
-    assert not r["errors"] and linked_ids(run) == ours and linked_ids(walk) == walk_ids
+    r = sync_activities(s, days=7, pull_garmin=True, force=True)
+    assert not r["errors"] and linked_ids(walk) == walk_ids, r
+    assert len(linked_ids(run)) == 3 and not linked_ids(run) & (walk_ids | ours), "run gets attachments of its own"
     assert {i: store.attachments[i]["content"] for i in walk_ids} == walk_bytes
+    for i in ours:  # the run's old, now unlinked attachments (Trilium would erase them)
+        del store.attachments[i]
     del store.attachments[jpg_id]
 
     # ------------------------------------------------------------ strength sets corrected in Garmin Connect (CSV)
@@ -509,21 +484,6 @@ def main():
     assert "detected by the watch" in strength["content"] and store.label(strength, "fitSets") == fit_sets
     assert store.label(strength, "garminSetsCsv"), "the other CSV still counts for change detection"
 
-    # ------------------------------------------------------------ notes from before the Garmin/derived split
-    sum_att = next(a for a in atts_of(run).values() if a["mime"] == "application/json")
-    ana_att = next(a for a in atts_of(run).values() if a["mime"] == "application/vnd.coach-analysis+json")
-    garmin_json = json.loads(sum_att["content"])
-    sum_att["content"] = json.dumps({"summary": garmin_json, "file_analysis": {"old": 1},
-                                     "type_chain": ["running"], "edited_sets": [{"n": 1}],
-                                     "edited_sets_file": "x.csv"}).encode()
-    del store.attachments[ana_att["attachmentId"]]
-    r = sync_activities(s, days=7, force=True)
-    assert not r["errors"], r
-    assert json.loads(sum_att["content"]) == garmin_json, "unwrapped back to exactly Garmin's data"
-    new_ana = [a for a in atts_of(run).values() if a["mime"] == "application/vnd.coach-analysis+json"]
-    assert len(new_ana) == 1 and new_ana[0]["attachmentId"] in linked_ids(run)
-    assert "Analysis" in run["content"] and "Garmin Summary" in run["content"]
-
     # ------------------------------------------------------------ titles: a rename in Trilium sticks, one in Garmin follows
     assert store.label(run, "garminName") == "Morning Run"
     run_id, walk_id = int(store.label(run, "garminActivityId")), int(store.label(walk, "garminActivityId"))
@@ -539,12 +499,6 @@ def main():
     OVERRIDE_NAME[run_id] = "Threshold Run"
     sync_activities(s, days=7, pull_garmin=True)
     assert run["title"] == "Threshold Run", run["title"]
-    # a note written before #garminName existed, with a different title: kept, with a warning
-    run["attributes"] = [x for x in run["attributes"] if x["name"] != "garminName"]
-    run["title"] = "My old rename"
-    r = sync_activities(s, days=7, force=True)
-    assert run["title"] == "My old rename" and store.label(run, "garminName") == "Threshold Run"
-    assert any("kept it as a rename" in w for w in r["warnings"]), r["warnings"]
     OVERRIDE_NAME.clear()
     run["title"] = "Morning Run"
     sync_activities(s, days=7, pull_garmin=True)

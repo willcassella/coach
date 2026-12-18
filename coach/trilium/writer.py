@@ -19,11 +19,10 @@ from ..activity_files.sets_csv import parse_sets_csv
 from ..config import Settings
 from ..garmin import GarminApiError, GarminPersonalApi
 from .client import Trilium, TriliumError, attachment_href, labels as note_labels
-from .files import LEGACY_ACTIVITY_KEYS, ANALYSIS, ANALYSIS_MIME, ANALYSIS_TITLE, JSON_MIME, ORIGINAL, SUMMARY, AmbiguousFiles, NoteFiles, owned_files, sets_csvs
+from .files import ANALYSIS, ANALYSIS_MIME, ANALYSIS_TITLE, JSON_MIME, ORIGINAL, SUMMARY, AmbiguousFiles, NoteFiles, owned_files, sets_csvs
 from .content import activity_doc, activity_labels, day_doc, day_labels, day_summary_title
 from . import labels as _labels
-from .labels import (ACTIVITY_LABELS, DAY_LABELS, RETIRED_ACTIVITY_LABELS, RETIRED_DAY_LABELS, _hash, tname,
-                     to_trilium)
+from .labels import ACTIVITY_LABELS, DAY_LABELS, _hash, tname, to_trilium
 from .render import Doc, Format, Link, merge, user_section_from_template
 from .templates import NO_TEMPLATE, Template, Templates
 
@@ -160,13 +159,9 @@ class Publisher:
         return json.loads(self.tri.attachment_content(att["attachmentId"])) if att else None
 
     def stored_activity(self, note: dict) -> tuple[dict | None, list[str] | None]:
-        """(Garmin's activity summary, its type hierarchy) as stored on the note. Notes written before
-        the split kept both inside garmin-activity.json ({"summary", "file_analysis", "type_chain"})."""
-        stored = self.stored_json(note, "activity")
-        if isinstance(stored, dict) and "summary" in stored and set(stored) <= LEGACY_ACTIVITY_KEYS:
-            return stored.get("summary"), stored.get("type_chain")
+        """(Garmin's activity summary, its type hierarchy) as stored on the note."""
         derived = self.stored_json(note, "activity", ANALYSIS) or {}
-        return stored, derived.get("type_chain")
+        return self.stored_json(note, "activity"), derived.get("type_chain")
 
     def _find_one(self, query: str, label: str, key: str, kind: str) -> dict | None:
         """Exact lookup of an existing note by its key (date, month, year or Garmin activity ID).
@@ -263,20 +258,21 @@ class Publisher:
         wrote = False
         if existing.get("title") != title:
             last = note_labels(existing).get(tname("name"), {}).get("value") if keep_renamed else None
-            if keep_renamed and existing.get("title") != (last or title):
-                if last is None:  # written before #garminName existed: can't tell, so keep it and say so
-                    self.res.warnings.append(f"{kind} '{existing.get('title')}': title differs from the Garmin "
-                                             f"name '{title}'; kept it as a rename of yours")
-            else:
+            if not (keep_renamed and existing.get("title") != last):
                 self.tri.set_title(nid, title)
                 wrote = True
         # Attachments first, so the content saved below links every one of them. An attachment whose
         # bytes are already identical isn't rewritten; the user's own attachments are never touched.
         files = self.note_files(existing, kind)
         owned = dict(files.owned)
+        # Without a Notes heading the content isn't rewritten, so a new attachment couldn't be linked
+        # (and so owned): only attachments the sync already has are updated then.
+        can_link = tpl.fmt.find_user_section(files.content) is not None
         for role, t, m, b in attachments:
             have = owned.get(role)
             if have and self.tri.attachment_content(have["attachmentId"]) == b:
+                continue
+            if not have and not can_link:
                 continue
             att = self.tri.put_attachment(nid, t, m, b, attachment_id=have["attachmentId"] if have else None)
             owned[role] = have or att
@@ -331,7 +327,7 @@ class Publisher:
         attach = [(SUMMARY, "garmin-daily.json", "application/json",
                    json.dumps(raw, indent=1, sort_keys=True, default=str).encode())] if raw else []
         note = self._upsert(kind="day", existing=existing, parent=parent, title=title, position=day.day * 10,
-                            tpl=self.day_tpl, doc=day_doc(lbls), lbls=lbls, managed=DAY_LABELS + RETIRED_DAY_LABELS,
+                            tpl=self.day_tpl, doc=day_doc(lbls), lbls=lbls, managed=DAY_LABELS,
                             attachments=attach)
         return note
 
@@ -430,5 +426,5 @@ class Publisher:
         self._upsert(kind="activity", existing=existing, parent=parent, title=title,
                      position=start.hour * 100 + start.minute, tpl=tpl,
                      doc=activity_doc(a, lbls, analysis, err, note, edited, edited_file), lbls=lbls,
-                     managed=ACTIVITY_LABELS + RETIRED_ACTIVITY_LABELS, attachments=attach + (original if existing else []),
+                     managed=ACTIVITY_LABELS, attachments=attach + (original if existing else []),
                      always_attach=original if existing is None else [], keep_renamed=True)

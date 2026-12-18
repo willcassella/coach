@@ -20,14 +20,9 @@ from dataclasses import dataclass, field
 from .render import _HTML_NOTES, _MD_NOTES
 
 SUMMARY, ORIGINAL, ANALYSIS = "summary", "original", "analysis"
-SUMMARY_TITLE = {"day": "garmin-daily.json", "activity": "garmin-activity.json"}
 ANALYSIS_TITLE = "coach-analysis.json"
 JSON_MIME = "application/json"
 ANALYSIS_MIME = "application/vnd.coach-analysis+json"
-# garmin-activity.json used to wrap Garmin's data with derived data under these keys.
-LEGACY_ACTIVITY_KEYS = {"summary", "file_analysis", "type_chain", "edited_sets", "edited_sets_file"}
-# Only used to take over attachments on notes that link none (see owned_files).
-LEGACY_ORIGINAL_EXTS = (".fit", ".tcx", ".gpx", ".bin")
 
 _LINK = re.compile(r"attachmentId=([A-Za-z0-9_]+)")
 _FILES_HTML = re.compile(r"<h2\b[^>]*>\s*(?:<[^>]+>\s*)*Files\s*(?:<[^>]+>\s*)*</h2>", re.I)
@@ -70,32 +65,16 @@ def owned_files(content: str | None, attachments: list[dict], kind: str) -> Note
     content = content or ""
     ids = set(_LINK.findall(generated_part(content)))
     files = NoteFiles(content, attachments)
-    linked = [a for a in attachments if a.get("attachmentId") in ids]
-    if linked:
-        for att in linked:
-            role = _role(att)
-            if role in files.owned or (role != SUMMARY and kind != "activity"):
-                files.problem = f"its Files list links more than one {role} attachment"
-                return files
-            files.owned[role] = att
-        return files
-    # Nothing linked: a note written before ownership came from the links (or a copy of another note,
-    # whose links point at the other note's attachments), or a sync interrupted between uploading an
-    # attachment and linking it. Take over by name, but only if there's no doubt which ones.
-    summaries = [a for a in attachments if a.get("title") == SUMMARY_TITLE[kind]]
-    originals = [a for a in attachments if kind == "activity"
-                 and a.get("title", "").lower().endswith(LEGACY_ORIGINAL_EXTS)]
-    analyses = [a for a in attachments if kind == "activity" and a.get("mime") == ANALYSIS_MIME]
-    for role, found in ((SUMMARY, summaries), (ORIGINAL, originals), (ANALYSIS, analyses)):
-        if len(found) > 1:
-            names = ", ".join(sorted(a.get("title", "?") for a in found))
-            files.problem = (f"it links no attachments and has several that could be the {role} ({names}); "
-                             "link the sync's own one under a 'Files' heading above 'Notes', or remove the extra ones")
+    # Only links to attachments that are on this note count: a copied note's links point at the other
+    # note's attachments, so it gets its own. If a sync is interrupted between uploading an attachment
+    # and linking it, that attachment is never owned (and Trilium erases it, unlinked, later).
+    for att in (a for a in attachments if a.get("attachmentId") in ids):
+        role = _role(att)
+        if role in files.owned or (role != SUMMARY and kind != "activity"):
+            files.problem = f"its Files list links more than one {role} attachment"
             return files
-        if found:
-            files.owned[role] = found[0]
+        files.owned[role] = att
     return files
-
 
 def sets_csvs(files: NoteFiles) -> list[dict]:
     """The user's CSV attachments (candidates for Garmin Connect's sets export), oldest first."""

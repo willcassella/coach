@@ -18,7 +18,7 @@ from .content import GARMIN_ACTIVITY_URL
 from .labels import ACTIVITY_LABELS, DAY_LABELS, tname
 from .profile import html_to_text
 from ..activity_files.sets_csv import parse_sets_csv
-from .files import LEGACY_ACTIVITY_KEYS, ANALYSIS, SUMMARY, owned_files, sets_csvs
+from .files import ANALYSIS, SUMMARY, owned_files, sets_csvs
 from .render import NOTES_HEADING, Format
 
 DAY_REV = {tname(n): n for n in DAY_LABELS}
@@ -138,13 +138,8 @@ class FitData:
         def load(role):
             att = files.owned.get(role)
             return json.loads(self.tri.attachment_content(att["attachmentId"])) if att else None
-        stored = load(SUMMARY)
-        if isinstance(stored, dict) and "summary" in stored and set(stored) <= LEGACY_ACTIVITY_KEYS:  # before the split
-            stored, derived = stored["summary"], stored
-        else:
-            derived = load(ANALYSIS) or {}
-        if stored is not None or derived:
-            stored = stored or {}
+        stored, derived = load(SUMMARY) or {}, load(ANALYSIS) or {}
+        if stored or derived:
             analysis = derived.get("file_analysis") or {}
             for k in ("laps", "splits", "hr_zones", "sets", "session", "source_format"):
                 if analysis.get(k):
