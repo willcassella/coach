@@ -174,6 +174,10 @@ ACTIVITY_PROPERTIES_IGNORED = {
     "avgElevation", "avgRespirationRate", "minRespirationRate", "maxRespirationRate",
     "avgStress", "startStress", "endStress", "maxStress", "differenceStress", "packWeightCalories", "qualifyingDive",
     "isAutoCalcCalories", "isDecoDive", "isElevationCorrected", "isFavorite", "isManualActivity", "isPR", "isParent",
+    "averageBikingCadenceInRevPerMinute", "maxBikingCadenceInRevPerMinute", "avgVerticalSpeed",
+    "avgStrokeDistance", "avgStrokes", "strokes", "maxStrokeCadence", "maxSwimCadenceInStrokesPerMinute",
+    "fastestSplit_91", "fastestSplit_457", "fastestSplit_914", "fastestSplit_21098", "fastestSplit_40000",
+    "fastestSplit_42195",
 }
 
 _overlap = (ACTIVITY_PROPERTY_LABELS.keys() & ACTIVITY_PROPERTIES_USED) | (
