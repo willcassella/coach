@@ -17,12 +17,13 @@ from .client import Trilium, labels as note_labels
 from .content import GARMIN_ACTIVITY_URL
 from .labels import ACTIVITY_LABELS, DAY_LABELS, tname
 from .profile import html_to_text
-from .files import SUMMARY, owned_files
+from ..activity_files.sets_csv import parse_sets_csv
+from .files import LEGACY_ACTIVITY_KEYS, ANALYSIS, SUMMARY, owned_files, sets_csvs
 from .render import NOTES_HEADING, Format
 
 DAY_REV = {tname(n): n for n in DAY_LABELS}
 ACT_REV = {tname(n): n for n in ACTIVITY_LABELS}
-HIDDEN = {"name", "geolocation", "syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
+HIDDEN = {"name", "geolocation", "setsCsv", "syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
 
 
 def _val(v: str) -> Any:
@@ -133,16 +134,30 @@ class FitData:
         if note is None:
             return {"id": activity_id, "message": "No such activity in Trilium."}
         out = self.activity_row(note)
-        att = owned_files(self.tri.content(note["noteId"]), self.tri.attachments(note["noteId"]),
-                          "activity").owned.get(SUMMARY)
-        if att:
-            stored = json.loads(self.tri.attachment_content(att["attachmentId"]))
-            analysis = stored.get("file_analysis") or {}
+        files = owned_files(self.tri.content(note["noteId"]), self.tri.attachments(note["noteId"]), "activity")
+        def load(role):
+            att = files.owned.get(role)
+            return json.loads(self.tri.attachment_content(att["attachmentId"])) if att else None
+        stored = load(SUMMARY)
+        if isinstance(stored, dict) and "summary" in stored and set(stored) <= LEGACY_ACTIVITY_KEYS:  # before the split
+            stored, derived = stored["summary"], stored
+        else:
+            derived = load(ANALYSIS) or {}
+        if stored is not None or derived:
+            stored = stored or {}
+            analysis = derived.get("file_analysis") or {}
             for k in ("laps", "splits", "hr_zones", "sets", "session", "source_format"):
                 if analysis.get(k):
                     out[k] = analysis[k]
-            if (stored.get("summary") or {}).get("description"):
-                out["description"] = stored["summary"]["description"]
+            if stored.get("description"):
+                out["description"] = stored["description"]
+        # Sets the user corrected in Garmin Connect, from its CSV export attached to the note (newest).
+        edited = next((p for a in reversed(sets_csvs(files))
+                       if (p := parse_sets_csv(self.tri.attachment_content(a["attachmentId"])))), None)
+        if edited:
+            out["sets"], out["sets_source"] = edited, "corrected by the user in Garmin Connect (accurate)"
+        elif out.get("sets"):
+            out["sets_source"] = "detected automatically by the watch (exercise names may be wrong)"
         out["user_notes"] = self.user_notes(note)
         out["units"] = "all metric: splits are per km; distance_m in metres, seconds, weight_kg"
         return out

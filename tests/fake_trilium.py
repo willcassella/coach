@@ -51,6 +51,11 @@ class Store:
                 stack += self.notes[p]["parentNoteIds"]
         return seen
 
+    def now(self):
+        """Increasing fake timestamps, like Trilium's utcDateModified."""
+        self._clock = getattr(self, "_clock", 0) + 1
+        return f"2026-01-01 00:00:{self._clock:06d}Z"
+
     def label(self, n, name):
         return next((a["value"] for a in n["attributes"] if a["type"] == "label" and a["name"] == name), None)
 
@@ -154,7 +159,8 @@ def make_handler(store: Store):
                 return self._send(201, store.attr(body["noteId"], body["type"], body["name"], body["value"]))
             if self.path == "/etapi/attachments":
                 a = {"attachmentId": nid("att"), "ownerId": body["ownerId"], "title": body["title"],
-                     "mime": body["mime"], "role": body["role"], "content": b""}
+                     "mime": body["mime"], "role": body["role"], "content": b"",
+                     "blobId": "empty", "utcDateModified": store.now(), "contentLength": 0}
                 store.attachments[a["attachmentId"]] = a
                 return self._send(201, {k: v for k, v in a.items() if k != "content"})
             self._send(404)
@@ -171,7 +177,8 @@ def make_handler(store: Store):
                 return self._send(204)
             m = re.fullmatch(r"/etapi/attachments/(\w+)/content", self.path)
             if m:
-                store.attachments[m.group(1)]["content"] = data
+                store.attachments[m.group(1)].update(content=data, contentLength=len(data), utcDateModified=store.now(),
+                                                     blobId=__import__("hashlib").sha1(data).hexdigest()[:20])
                 return self._send(204)
             self._send(404)
 

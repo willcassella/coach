@@ -208,7 +208,9 @@ def main():
     # FIT positions are semicircles: 452000000 * 180 / 2**31 = 37.886202 (fake Garmin summary has no coordinates)
     assert store.label(run, "fitStartLoc") == "37.886202,-122.375786", store.label(run, "fitStartLoc")
     assert store.label(run, "geolocation") == "37.886202, -122.375786", "Geo Map position = start"
-    assert 'href="https://www.google.com/maps/search/?api=1&amp;query=37.886202,-122.375786"' in run["content"]
+    assert '<a href="https://www.google.com/maps/search/?api=1&amp;query=37.886202,-122.375786"' in run["content"], \
+        "external links must not be reference-links (Trilium won't open them)"
+    assert 'class="reference-link" href="#root/' in run["content"], "attachment links stay internal links"
     assert "Bench Press" in strength["content"] and "60.0 kg" in strength["content"]
     # journal untouched
     assert store.notes["jday"]["content"] == "<p>private journal</p>" and not any("jday" in w or "journal" in w for w in store.writes)
@@ -392,15 +394,19 @@ def main():
         return aid
 
     ours = {a["attachmentId"] for a in atts_of(run).values()}
-    assert linked_ids(run) == ours and len(ours) == 2, (linked_ids(run), ours)
+    assert linked_ids(run) == ours and len(ours) == 3, (linked_ids(run), ours)
     # The user's own files, even ones named like the sync's, and even linked from the Notes section.
     gpx_id = user_att(run, "my-route.gpx", "application/gpx+xml", b"<gpx>mine</gpx>")
     json_id = user_att(run, "garmin-activity.json", "application/json", b'{"mine": true}')
     jpg_id = user_att(run, "photo.jpg", "image/jpeg", b"\xff\xd8jpeg")
     run["content"] += f'<p><a href="#root/{run["noteId"]}?viewMode=attachments&attachmentId={gpx_id}">route</a></p>'
     # ... and the sync's own attachments renamed by the user.
-    fit_id = next(i for i in ours if atts_of(run)[i]["mime"] != "application/json")
-    sum_id = next(i for i in ours if i != fit_id)
+    fit_id = next(i for i in ours if atts_of(run)[i]["mime"] == "application/vnd.ant.fit")
+    sum_id = next(i for i in ours if atts_of(run)[i]["mime"] == "application/json")
+    ana_id = next(i for i in ours if i not in (fit_id, sum_id))
+    assert json.loads(store.attachments[ana_id]["content"])["file_analysis"]["splits"]
+    garmin_json = json.loads(store.attachments[sum_id]["content"])
+    assert "file_analysis" not in garmin_json and "type_chain" not in garmin_json and garmin_json["activityId"]
     store.attachments[fit_id]["title"] = "race day.fit"
     store.attachments[sum_id]["title"] = "data.json"
     n_before = len(store.attachments)
@@ -413,7 +419,7 @@ def main():
         assert linked_ids(run) == ours, "Files lists only the sync's attachments"
         assert "Splits (km)" in run["content"], "still analyses Garmin's FIT, not the user's GPX"
         assert store.attachments[fit_id]["title"] == "race day.fit" and store.attachments[sum_id]["title"] == "data.json"
-        assert b'"summary"' in store.attachments[sum_id]["content"]
+        assert b'"activityName"' in store.attachments[sum_id]["content"]
     assert "route" in run["content"], "user's Notes section untouched"
 
     # A deleted original is downloaded again on --pull-garmin, and linked.
@@ -426,7 +432,7 @@ def main():
     assert len(new_fit) == 1 and new_fit[0]["attachmentId"] in linked_ids(run), new_fit
     assert "Splits (km)" in run["content"]
     fit_id = new_fit[0]["attachmentId"]
-    ours = {fit_id, sum_id}
+    ours = {fit_id, sum_id, ana_id}
 
     # Old notes (no Files links): taken over by name if unambiguous ...
     for x in (gpx_id, json_id):
@@ -460,6 +466,63 @@ def main():
     assert not r["errors"] and linked_ids(run) == ours and linked_ids(walk) == walk_ids
     assert {i: store.attachments[i]["content"] for i in walk_ids} == walk_bytes
     del store.attachments[jpg_id]
+
+    # ------------------------------------------------------------ strength sets corrected in Garmin Connect (CSV)
+    strength = next(n for n in store.notes.values() if L(store, n, "activityType") == "strength_training")
+    assert "detected by the watch" in strength["content"] and "60.0 kg" in strength["content"]
+    fit_sets = store.label(strength, "fitSets")
+    assert fit_sets and int(fit_sets) > 0
+    csv1 = ('"Set","Exercise Name","Time","Rest","Reps","Weight","Volume"\n'
+            '"1","Bench Press","0:35.4","3:00.8","6","88.5 kg","531 kg"\n'
+            '"2","Weighted Hanging Leg Raise","0:25.4","2:42.7","8","--","--"\n'
+            '"3","Sit-up","0:36.4","1:22.0","12","Bodyweight","Bodyweight"\n').encode()
+    csv_id = user_att(strength, "activity_123.csv", "text/csv", csv1)
+    user_att(strength, "notes.csv", "text/csv", b"a,b\n1,2\n")  # some other CSV: ignored
+    r = sync_activities(s, days=7)  # plain render notices the new file
+    assert any("activity_123.csv" in u or "Strength" in u for u in r["updated"]), r
+    c = strength["content"]
+    assert "As corrected in Garmin Connect (from activity_123.csv)" in c and "Weighted Hanging Leg Raise" in c, c
+    assert "88.5 kg" in c and "Bodyweight" in c and "<th>Rest</th>" in c and "3:01" in c
+    assert "detected by the watch" not in c and "60.0 kg" not in c
+    assert store.label(strength, "fitSets") == "3" and store.label(strength, "garminSetsCsv")
+    stored = json.loads(next(a for a in atts_of(strength).values() if a["mime"] == "application/json")["content"])
+    assert "edited_sets" not in stored and "Bench Press" not in json.dumps(stored), "Garmin's JSON left as it came"
+    from coach.trilium.reader import FitData
+    det = FitData(Trilium(s.trilium_url, s.trilium_token(), s.activities_id, read_only=True)).activity_detail(
+        store.label(strength, "garminActivityId"))
+    assert det["sets"][0] == {"n": 1, "exercise": "Bench Press", "reps": 6, "weight_kg": 88.5,
+                              "seconds": 35.4, "rest_seconds": 180.8}, det["sets"][0]
+    assert "corrected" in det["sets_source"]
+    assert any("isn't linked" in w for w in r["warnings"]), r["warnings"]
+    assert csv_id not in linked_ids(strength) and store.attachments[csv_id]["content"] == csv1
+    r = sync_activities(s, days=7)
+    assert not any("Strength" in u for u in r["updated"]) and not r["warnings"], r
+    # Linked in Notes and replaced with a newer export: picked up by a scheduled pull too.
+    strength["content"] += f'<p><a href="#root/{strength["noteId"]}?viewMode=attachments&attachmentId={csv_id}">sets</a></p>'
+    csv2 = csv1.replace(b"88.5 kg", b"200 lbs")
+    store.attachments[csv_id].update(content=csv2, blobId="v2", utcDateModified=store.now(), contentLength=len(csv2))
+    r = sync_activities(s, days=7, pull_garmin=True)
+    assert "90.7 kg" in strength["content"] and "90.72" not in strength["content"] and not any("isn't linked" in w for w in r["warnings"]), r
+    # Removed: back to the watch's sets.
+    del store.attachments[csv_id]
+    sync_activities(s, days=7)
+    assert "detected by the watch" in strength["content"] and store.label(strength, "fitSets") == fit_sets
+    assert store.label(strength, "garminSetsCsv"), "the other CSV still counts for change detection"
+
+    # ------------------------------------------------------------ notes from before the Garmin/derived split
+    sum_att = next(a for a in atts_of(run).values() if a["mime"] == "application/json")
+    ana_att = next(a for a in atts_of(run).values() if a["mime"] == "application/vnd.coach-analysis+json")
+    garmin_json = json.loads(sum_att["content"])
+    sum_att["content"] = json.dumps({"summary": garmin_json, "file_analysis": {"old": 1},
+                                     "type_chain": ["running"], "edited_sets": [{"n": 1}],
+                                     "edited_sets_file": "x.csv"}).encode()
+    del store.attachments[ana_att["attachmentId"]]
+    r = sync_activities(s, days=7, force=True)
+    assert not r["errors"], r
+    assert json.loads(sum_att["content"]) == garmin_json, "unwrapped back to exactly Garmin's data"
+    new_ana = [a for a in atts_of(run).values() if a["mime"] == "application/vnd.coach-analysis+json"]
+    assert len(new_ana) == 1 and new_ana[0]["attachmentId"] in linked_ids(run)
+    assert "Analysis" in run["content"] and "Garmin Summary" in run["content"]
 
     # ------------------------------------------------------------ titles: a rename in Trilium sticks, one in Garmin follows
     assert store.label(run, "garminName") == "Morning Run"

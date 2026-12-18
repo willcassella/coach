@@ -98,7 +98,9 @@ def to_html(doc: Doc) -> str:
 
 def _html_cell(c: "str | Link") -> str:
     if isinstance(c, Link):
-        return f'<a class="reference-link" href="{html.escape(c.href)}">{html.escape(c.text)}</a>'
+        # Trilium treats class="reference-link" as a link to a note, so only internal links get it.
+        cls = ' class="reference-link"' if c.href.startswith("#") else ""
+        return f'<a{cls} href="{html.escape(c.href)}">{html.escape(c.text)}</a>'
     return html.escape(c)
 
 

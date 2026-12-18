@@ -102,14 +102,14 @@ def run_render(pub: Publisher, start: date, end: date, force: bool = False) -> N
             try:
                 atype = note_labels(act).get(tname("activityType"), {}).get("value", "")
                 tpl, _ = pub.templates.resolve({"activityType": {"typeKey": atype}})
-                if stamped(act, tpl.note_id):
+                if stamped(act, tpl.note_id) and not pub.sets_csv_changed(act):
                     pub.res.unchanged += 1
                     continue
-                stored = pub.stored_json(act, "activity")
-                if not stored or not stored.get("summary"):
+                summary, chain = pub.stored_activity(act)
+                if not summary:
                     pub.res.warnings.append(f"activity {aid}: no stored garmin-activity.json - left as is")
                     continue
-                pub.publish_activity(stored["summary"], act, download=False, stored_chain=stored.get("type_chain"))
+                pub.publish_activity(summary, act, download=False, stored_chain=chain)
             except Exception as e:
                 pub.res.errors.append(f"activity {aid}: {type(e).__name__}: {e}")
                 if isinstance(e, AmbiguousFiles):

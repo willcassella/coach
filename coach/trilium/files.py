@@ -6,8 +6,10 @@ That list is the record of ownership: an attachment is the sync's if it is attac
 and linked from the generated part. Anything else - whatever it's called, and even if it's linked
 from your Notes section - is yours and is never read, analysed, replaced or listed by the sync.
 
-Roles: the "summary" is the JSON the sync stores (garmin-daily.json / garmin-activity.json); the
-"original" is the activity file downloaded from Garmin (FIT, TCX, GPX, ...).
+Roles, told apart by MIME type (so renaming an attachment doesn't matter):
+- "summary": Garmin's data exactly as received (garmin-daily.json / garmin-activity.json)
+- "original": the activity file downloaded from Garmin (FIT, TCX, GPX, ...)
+- "analysis": what the sync derived from them (coach-analysis.json: file analysis, type hierarchy)
 """
 
 from __future__ import annotations
@@ -17,9 +19,13 @@ from dataclasses import dataclass, field
 
 from .render import _HTML_NOTES, _MD_NOTES
 
-SUMMARY, ORIGINAL = "summary", "original"
+SUMMARY, ORIGINAL, ANALYSIS = "summary", "original", "analysis"
 SUMMARY_TITLE = {"day": "garmin-daily.json", "activity": "garmin-activity.json"}
+ANALYSIS_TITLE = "coach-analysis.json"
 JSON_MIME = "application/json"
+ANALYSIS_MIME = "application/vnd.coach-analysis+json"
+# garmin-activity.json used to wrap Garmin's data with derived data under these keys.
+LEGACY_ACTIVITY_KEYS = {"summary", "file_analysis", "type_chain", "edited_sets", "edited_sets_file"}
 # Only used to take over attachments on notes that link none (see owned_files).
 LEGACY_ORIGINAL_EXTS = (".fit", ".tcx", ".gpx", ".bin")
 
@@ -55,7 +61,8 @@ def generated_part(content: str) -> str:
 
 
 def _role(att: dict) -> str:
-    return SUMMARY if att.get("mime") == JSON_MIME else ORIGINAL
+    mime = att.get("mime")
+    return SUMMARY if mime == JSON_MIME else ANALYSIS if mime == ANALYSIS_MIME else ORIGINAL
 
 
 def owned_files(content: str | None, attachments: list[dict], kind: str) -> NoteFiles:
@@ -67,7 +74,7 @@ def owned_files(content: str | None, attachments: list[dict], kind: str) -> Note
     if linked:
         for att in linked:
             role = _role(att)
-            if role in files.owned or (role == ORIGINAL and kind != "activity"):
+            if role in files.owned or (role != SUMMARY and kind != "activity"):
                 files.problem = f"its Files list links more than one {role} attachment"
                 return files
             files.owned[role] = att
@@ -78,7 +85,8 @@ def owned_files(content: str | None, attachments: list[dict], kind: str) -> Note
     summaries = [a for a in attachments if a.get("title") == SUMMARY_TITLE[kind]]
     originals = [a for a in attachments if kind == "activity"
                  and a.get("title", "").lower().endswith(LEGACY_ORIGINAL_EXTS)]
-    for role, found in ((SUMMARY, summaries), (ORIGINAL, originals)):
+    analyses = [a for a in attachments if kind == "activity" and a.get("mime") == ANALYSIS_MIME]
+    for role, found in ((SUMMARY, summaries), (ORIGINAL, originals), (ANALYSIS, analyses)):
         if len(found) > 1:
             names = ", ".join(sorted(a.get("title", "?") for a in found))
             files.problem = (f"it links no attachments and has several that could be the {role} ({names}); "
@@ -87,3 +95,11 @@ def owned_files(content: str | None, attachments: list[dict], kind: str) -> Note
         if found:
             files.owned[role] = found[0]
     return files
+
+
+def sets_csvs(files: NoteFiles) -> list[dict]:
+    """The user's CSV attachments (candidates for Garmin Connect's sets export), oldest first."""
+    ours = {a["attachmentId"] for a in files.owned.values()}
+    return sorted((a for a in files.attachments
+                   if a.get("title", "").lower().endswith(".csv") and a["attachmentId"] not in ours),
+                  key=lambda a: a.get("utcDateModified") or "")

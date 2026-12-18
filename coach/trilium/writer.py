@@ -15,10 +15,11 @@ from datetime import date, datetime
 from typing import Any
 
 from .. import activity_files
+from ..activity_files.sets_csv import parse_sets_csv
 from ..config import Settings
 from ..garmin import GarminApiError, GarminPersonalApi
 from .client import Trilium, TriliumError, attachment_href, labels as note_labels
-from .files import JSON_MIME, ORIGINAL, SUMMARY, AmbiguousFiles, NoteFiles, owned_files
+from .files import LEGACY_ACTIVITY_KEYS, ANALYSIS, ANALYSIS_MIME, ANALYSIS_TITLE, JSON_MIME, ORIGINAL, SUMMARY, AmbiguousFiles, NoteFiles, owned_files, sets_csvs
 from .content import activity_doc, activity_labels, day_doc, day_labels, day_summary_title
 from . import labels as _labels
 from .labels import (ACTIVITY_LABELS, DAY_LABELS, RETIRED_ACTIVITY_LABELS, RETIRED_DAY_LABELS, _hash, tname,
@@ -40,6 +41,18 @@ class Result:
     def as_dict(self) -> dict:
         return {"created": self.created, "updated": self.updated, "unchanged": self.unchanged,
                 "warnings": self.warnings, "errors": self.errors, **self.extra}
+
+
+def _csv_fingerprint(atts: list[dict]) -> str | None:
+    """Changes whenever a CSV attachment is added, removed or replaced."""
+    csvs = sorted((a.get("attachmentId"), a.get("blobId"), a.get("utcDateModified"), a.get("contentLength"))
+                  for a in atts if a.get("title", "").lower().endswith(".csv"))
+    return _hash(csvs)[:12] if csvs else None
+
+
+def _may_have_sets(note: dict) -> bool:
+    have = note_labels(note)
+    return tname("sets") in have or "strength" in have.get(tname("activityType"), {}).get("value", "")
 
 
 class Publisher:
@@ -115,10 +128,45 @@ class Publisher:
             raise AmbiguousFiles(f"left as is: can't tell which attachments are the sync's: {files.problem}")
         return files
 
-    def stored_json(self, note: dict, kind: str) -> Any:
-        """The summary JSON the sync stored on the note, or None."""
-        att = self.note_files(note, kind).owned.get(SUMMARY)
+    def sets_csv_changed(self, note: dict) -> bool:
+        """For activities with sets: has a CSV been attached, removed or replaced since the last sync?
+        (One attachment listing; other activities cost nothing.)"""
+        if not _may_have_sets(note):
+            return False
+        have = note_labels(note).get(tname("setsCsv"), {}).get("value")
+        return _csv_fingerprint(self.tri.attachments(note["noteId"])) != have
+
+    def _edited_sets(self, existing: dict, aid: str) -> tuple[list[dict] | None, str | None, str | None]:
+        """(sets, file name, fingerprint) from a Garmin Connect sets CSV the user attached to the note.
+        Only read: the file stays the user's."""
+        files = self.note_files(existing, "activity")
+        found = [(att, parsed) for att in sets_csvs(files)
+                 if (parsed := parse_sets_csv(self.tri.attachment_content(att["attachmentId"])))]
+        fp = _csv_fingerprint(files.attachments)
+        if not found:
+            return None, None, fp
+        att, sets = found[-1]
+        if len(found) > 1:
+            self.res.warnings.append(f"activity {aid}: {len(found)} sets CSVs attached; using the newest, "
+                                     f"'{att.get('title')}'")
+        if att["attachmentId"] not in files.content:
+            self.res.warnings.append(f"activity {aid}: '{att.get('title')}' isn't linked from the note, so Trilium "
+                                     "will erase it after its timeout (30 days by default); link it in your Notes")
+        return sets, att.get("title"), fp
+
+    def stored_json(self, note: dict, kind: str, role: str = SUMMARY) -> Any:
+        """A JSON attachment of the sync's (Garmin's data by default), or None."""
+        att = self.note_files(note, kind).owned.get(role)
         return json.loads(self.tri.attachment_content(att["attachmentId"])) if att else None
+
+    def stored_activity(self, note: dict) -> tuple[dict | None, list[str] | None]:
+        """(Garmin's activity summary, its type hierarchy) as stored on the note. Notes written before
+        the split kept both inside garmin-activity.json ({"summary", "file_analysis", "type_chain"})."""
+        stored = self.stored_json(note, "activity")
+        if isinstance(stored, dict) and "summary" in stored and set(stored) <= LEGACY_ACTIVITY_KEYS:
+            return stored.get("summary"), stored.get("type_chain")
+        derived = self.stored_json(note, "activity", ANALYSIS) or {}
+        return stored, derived.get("type_chain")
 
     def _find_one(self, query: str, label: str, key: str, kind: str) -> dict | None:
         """Exact lookup of an existing note by its key (date, month, year or Garmin activity ID).
@@ -153,15 +201,17 @@ class Publisher:
         return True
 
     # -------------------------------------------------------------- attachments
+    _ROLE_ORDER = {JSON_MIME: 0, ANALYSIS_MIME: 2}
+
     @staticmethod
     def _describe(att: dict) -> str:
-        return "Garmin Summary" if att.get("mime") == JSON_MIME else "Activity File"
+        return {JSON_MIME: "Garmin Summary", ANALYSIS_MIME: "Analysis"}.get(att.get("mime"), "Activity File")
 
     def _with_files(self, doc: Doc, nid: str, atts, kind: str) -> Doc:
         """Append a table of the sync's attachments. Trilium erases attachments that aren't referenced
         from their note's text after a timeout (eraseUnusedAttachmentsAfterSeconds, 30 days by default),
         and these links are also how later syncs know which attachments are theirs (files.py)."""
-        ours = sorted(atts, key=lambda a: (a.get("mime") != JSON_MIME, a.get("title", "")))
+        ours = sorted(atts, key=lambda a: (self._ROLE_ORDER.get(a.get("mime"), 1), a.get("title", "")))
         if not ours:
             return doc
         out = Doc(list(doc.blocks))
@@ -328,7 +378,8 @@ class Publisher:
         # e.g. an activity dragged on the calendar). File-derived labels (zones, decoupling) aren't
         # re-checked here.
         placed = all(have.get(tname(k), {}).get("value") == v for k, v in expected.items())
-        if not self.force and existing and placed and have.get(tname("summaryHash"), {}).get("value") == summary_hash:
+        if (not self.force and existing and placed and have.get(tname("summaryHash"), {}).get("value") == summary_hash
+                and not self.sets_csv_changed(existing)):
             if self._fix_template_relation(existing["noteId"], existing.get("attributes", []), tpl):
                 self.res.updated.append(f"activity {existing.get('title')} (template link)")
             else:
@@ -351,6 +402,12 @@ class Publisher:
         if err:
             self.res.warnings.append(f"activity {aid}: {err}")
         lbls = activity_labels(a, analysis)
+        edited, edited_file, csv_fp = self._edited_sets(existing, aid) if existing else (None, None, None)
+        sets_used = edited or (analysis or {}).get("sets")
+        if sets_used:
+            lbls["sets"] = str(len(sets_used))
+        if csv_fp:
+            lbls["setsCsv"] = csv_fp
         start = datetime.fromisoformat(str(a.get("startTimeLocal"))[:19].replace(" ", "T"))
         day_key = start.date().isoformat()
         parent = None
@@ -361,15 +418,17 @@ class Publisher:
                 day = self.publish_day(day_key, self.raw_days.get(day_key, {}))
             parent = day["noteId"]
         title = str(a.get("activityName") or lbls.get("activityType", "Activity").replace("_", " ").title())
-        attach = [(SUMMARY, "garmin-activity.json", "application/json",
-                   json.dumps({"summary": a, "file_analysis": analysis,
-                               "type_chain": self.templates.chain(a) or stored_chain},
+        # Garmin's data exactly as received; everything derived goes in a separate attachment.
+        attach = [(SUMMARY, "garmin-activity.json", JSON_MIME,
+                   json.dumps(a, indent=1, sort_keys=True, default=str).encode()),
+                  (ANALYSIS, ANALYSIS_TITLE, ANALYSIS_MIME,
+                   json.dumps({"file_analysis": analysis, "type_chain": self.templates.chain(a) or stored_chain},
                               indent=1, sort_keys=True, default=str).encode())]
         original = [(ORIGINAL, name, activity_files.MIMES.get(kind, activity_files.MIMES["other"]), data)] if data and not attached else []
         lbls["summaryHash"] = summary_hash if not (err or missing) else "retry"
         lbls["name"] = title  # the Garmin name last written: tells a rename in Trilium from one in Garmin
         self._upsert(kind="activity", existing=existing, parent=parent, title=title,
                      position=start.hour * 100 + start.minute, tpl=tpl,
-                     doc=activity_doc(a, lbls, analysis, err, note), lbls=lbls,
+                     doc=activity_doc(a, lbls, analysis, err, note, edited, edited_file), lbls=lbls,
                      managed=ACTIVITY_LABELS + RETIRED_ACTIVITY_LABELS, attachments=attach + (original if existing else []),
                      always_attach=original if existing is None else [], keep_renamed=True)

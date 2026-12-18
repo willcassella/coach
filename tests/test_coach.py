@@ -88,6 +88,7 @@ def main():
         assert det["user_notes"].endswith("Left calf tight after mile 3."), det["user_notes"]
         sd = await call("get_activity_detail", {"activity_id": L(strength, "garminActivityId")})
         assert sd["sets"][0]["exercise"] == "bench press" and sd["sets"][0]["reps"] == 8, sd.get("sets")
+        assert "watch" in sd["sets_source"], sd.get("sets_source")
 
         wk = await call("get_weekly_training", {"weeks": 3})
         assert any(w["by_type"].get("running") for w in wk["weeks"]) and wk["weeks"][-1]["week_of"] <= today.isoformat()
