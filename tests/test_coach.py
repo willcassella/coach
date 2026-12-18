@@ -33,10 +33,10 @@ def main():
     L = store.label
     d0 = next(n for n in store.notes.values() if L(n, "fitDay") == today.isoformat())
     d0["content"] += "<p>Slept badly, legs heavy.</p>"
-    run = max((n for n in store.notes.values() if L(n, "fitActivityType") == "running"),
+    run = max((n for n in store.notes.values() if (L(n, "fitActivityTypes") or "").split(",")[0] == "running"),
               key=lambda n: L(n, "startDate"))
     run["content"] += "<p>Left calf tight after mile 3.</p>"
-    strength = next(n for n in store.notes.values() if L(n, "fitActivityType") == "strength_training")
+    strength = next(n for n in store.notes.values() if (L(n, "fitActivityTypes") or "").startswith("strength_training"))
 
     # Coach settings: read-only token file, Activities root, profile note, no calendars.
     from coach.config import Settings
@@ -96,9 +96,9 @@ def main():
         rec = await call("get_recovery_status")
         assert "restingHr" in rec["metrics"] and rec["latest_hrv_status"] == "BALANCED", rec
 
-        srch = await call("search_fitness_notes", {"query": '#fitActivityType = "running"', "limit": 2})
+        srch = await call("search_fitness_notes", {"query": '#fitActivityTypes = "running"', "limit": 2})
         assert len(srch["results"]) == 2 and srch["truncated"] is True, srch
-        assert srch["results"][0]["labels"]["fitActivityType"] == "running"
+        assert srch["results"][0]["labels"]["fitActivityTypes"] == "running"
         assert "garminSyncHash" not in srch["results"][0]["labels"]
 
         st = await call("get_data_status")

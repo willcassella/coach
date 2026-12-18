@@ -26,7 +26,7 @@ A run has up to two steps over the requested date range:
 | `#garminSummaryFile` | day, activity | attachment ID of Garmin's summary (`garmin-daily.json` / `garmin-activity.json`), stored exactly as received | pull |
 | `#garminSummaryHash` | day, activity | hash of Garmin's summary | pull |
 | `#fitActivityFile` | activity | attachment ID of the original activity file (FIT, TCX or GPX) as downloaded | pull |
-| `#fitActivityTypes` | activity | the activity type and its parent types, most specific first (`trail_running,running`) | pull |
+| `#fitActivityTypes` | activity | the activity type and its parent types, most specific first (`trail_running,running`; Garmin's root type `all` is left out). The only type label; templates are matched on it | pull |
 | `#fitAnalysisFile` | activity | attachment ID of `coach-analysis.json` (what the sync derives from the activity file) | render |
 | `#fitSplitsFile` | activity | attachment ID of Garmin Connect's "Download Splits to CSV" export (corrected sets) | the user / the upload widget |
 | `#fitName` | activity | the Garmin activity name last written as the title | render |
@@ -110,7 +110,10 @@ notes just created in step 1):
      gets its template's Notes section. If an existing note has no Notes heading, its content isn't
      changed (and a warning says its attachments may be erased).
 4. **Labels.** Write the labels derived from the data (`#fitDistanceKm`, `#startDate`,
-   `#geolocation`, ...) and the template relation. These are outputs only and aren't checked for
+   `#geolocation`, ...) and the template relation. Which of Garmin's activity properties become
+   labels, and under which names, is an explicit list in `coach/trilium/content.py` (each property is
+   either turned into a label, used another way, or ignored); a property not on the list is ignored
+   and reported in one warning for the run. These are outputs only and aren't checked for
    invalidation, so hand edits (to labels or the body) stay until the note is next re-rendered.
 5. **Title.** Set the title to Garmin's activity name unless the user renamed the note: if the
    current title differs from `#fitName`, it's the user's and is kept. `#fitName` is set to Garmin's

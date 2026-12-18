@@ -16,17 +16,17 @@ from typing import Any
 
 from ..extract import chunks
 from .client import Trilium, TriliumError, labels as note_labels
-from .content import GARMIN_ACTIVITY_URL
+from .content import GARMIN_ACTIVITY_URL, utc_offset
 from .labels import (ACTIVITY_FILE, ACTIVITY_LABELS, ACTIVITY_TYPES, ANALYSIS_FILE, DAY_LABELS, NAME, RENDER_STAMP,
                      SPLITS_FILE, SUMMARY_FILE, SUMMARY_HASH, tname)
 from .profile import html_to_text
 from .render import NOTES_HEADING, Format
 
 DAY_REV = {tname(n): n for n in DAY_LABELS}
-ACT_REV = {tname(n): n for n in ACTIVITY_LABELS}
+ACT_REV = {tname(n): n for n in (*ACTIVITY_LABELS, ACTIVITY_TYPES)}
 # Sync bookkeeping (file IDs, hashes, stamp): not shown to the model.
 BOOKKEEPING = {tname(n) for n in (SUMMARY_FILE, SUMMARY_HASH, ACTIVITY_FILE, ANALYSIS_FILE, SPLITS_FILE,
-                                  ACTIVITY_TYPES, NAME, RENDER_STAMP)}
+                                  NAME, RENDER_STAMP)}
 HIDDEN = {"geolocation", "summaryTitle", "calendar:title", "day", "activityId"}
 
 
@@ -128,7 +128,8 @@ class FitData:
         s, e = _range(start, end, 30)
         rows = self.activity_rows(s, e)
         if activity_type:
-            rows = [r for r in rows if activity_type.lower() in str(r.get("activityType", "")).lower()]
+            want = activity_type.strip().lower().replace(" ", "_")
+            rows = [r for r in rows if any(want in t for t in str(r.get("activityTypes", "")).split(","))]
         rows.reverse()
         return {"start": s.isoformat(), "end": e.isoformat(), "count": len(rows),
                 "activities": rows[: max(1, min(limit, 300))]}
@@ -155,6 +156,8 @@ class FitData:
                 out[k] = analysis[k]
         if summary.get("description"):
             out["description"] = summary["description"]
+        if utc_offset(summary):
+            out["utc_offset"] = utc_offset(summary)  # startDate/startTime are local time there
         # Sets the user corrected in Garmin Connect: Garmin's CSV export (#fitSplitsFile), verbatim.
         corrected = file(SPLITS_FILE)
         if corrected:
@@ -190,7 +193,8 @@ class FitData:
             b["minutes"] += a.get("durationMin") or 0
             b["km"] += a.get("distanceKm") or 0
             b["training_load"] += a.get("trainingLoad") or 0
-            t = b["by_type"].setdefault(str(a.get("activityType", "other")), {"sessions": 0, "minutes": 0.0, "km": 0.0})
+            t = b["by_type"].setdefault(str(a.get("activityTypes") or "other").split(",")[0],
+                                        {"sessions": 0, "minutes": 0.0, "km": 0.0})
             t["sessions"] += 1
             t["minutes"] = round(t["minutes"] + (a.get("durationMin") or 0), 1)
             t["km"] = round(t["km"] + (a.get("distanceKm") or 0), 2)

@@ -26,7 +26,8 @@ from .. import activity_files
 from ..config import Settings
 from ..garmin import GarminApiError, GarminPersonalApi
 from .client import Trilium, TriliumError, attachment_href, labels as note_labels
-from .content import activity_doc, activity_labels, day_doc, day_labels, day_summary_title
+from .content import (activity_doc, activity_labels, day_doc, day_labels, day_summary_title,
+                      unknown_activity_properties)
 from .labels import (ACTIVITY_FILE, ACTIVITY_LABELS, ACTIVITY_TYPES, ANALYSIS_FILE, DAY_LABELS, NAME,
                      RENDER_STAMP, SPLITS_FILE, SUMMARY_FILE, SUMMARY_HASH, _hash, render_stamp, tname)
 from .render import Doc, Format, Link, merge, user_section_from_template
@@ -118,6 +119,7 @@ class Publisher:
         self.templates = Templates(tri, settings.templates_id, self.load_template)
         self.day_tpl = self.templates.day
         self.res.warnings += self.templates.conflicts
+        self.unknown_properties: set[str] = set()  # Garmin activity properties not in content.py's tables
 
     def load_template(self, note_id: str | None) -> Template:
         if not note_id:
@@ -369,6 +371,8 @@ class Publisher:
             return
         files = {SUMMARY_FILE: summary[0]}
         a = json.loads(summary[1])
+        self.unknown_properties |= unknown_activity_properties(a)
+        types = L.get(tname(ACTIVITY_TYPES)) or ""
 
         analysis, err, info = None, None, None
         original = self._file(note, L, ACTIVITY_FILE)
@@ -421,10 +425,11 @@ class Publisher:
         sets = corrected[2] if corrected else (analysis or {}).get("sets")
         if sets:
             lbls["sets"] = str(len(sets))
-        wrote = self._write_body(note, tpl, activity_doc(a, lbls, analysis, err, info, corrected), files, "activity")
+        wrote = self._write_body(note, tpl, activity_doc(a, {**lbls, "activityTypes": types}, analysis, err, info,
+                                                         corrected), files, "activity")
 
         # Title: Garmin's name, unless the user renamed the note (title differs from what was last written).
-        title = str(a.get("activityName") or lbls.get("activityType", "Activity").replace("_", " ").title())
+        title = str(a.get("activityName") or (types.split(",")[0] or "activity").replace("_", " ").title())
         last, shown = L.get(tname(NAME)), note.get("title")
         if shown != title and (last is None or shown == last):
             self.tri.set_title(note["noteId"], title)

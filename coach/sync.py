@@ -134,6 +134,12 @@ def sync_activities(settings: Settings, start: date | None = None, end: date | N
     if pull_garmin:
         run_pull(pub, start, end)
     run_render(pub, start, end)
+    if pub.unknown_properties:
+        names = sorted(pub.unknown_properties)
+        pub.res.warnings.append(
+            f"{len(names)} Garmin activity propert{'y is' if len(names) == 1 else 'ies are'} not in the property "
+            f"tables (coach/trilium/content.py), so ignored: {', '.join(names[:40])}"
+            + (f" and {len(names) - 40} more" if len(names) > 40 else ""))
     requests = garmin.requests if garmin else 0
     out = {"start": start.isoformat(), "end": end.isoformat(), "pull_garmin": pull_garmin, **pub.res.as_dict(),
            "garmin_requests": requests, "seconds": round(time.time() - t0, 1)}

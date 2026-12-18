@@ -24,7 +24,7 @@ DAY_LABELS = (
 
 
 ACTIVITY_LABELS = (
-    "activityId", "activityType", "startDate", "startTime", "endDate", "endTime", "durationMin",
+    "activityId", "startDate", "startTime", "endDate", "endTime", "durationMin",
     "movingMin", "distanceKm", "avgPaceMinPerKm", "avgSpeedKmh",
     "avgHr", "maxHr", "calories", "aerobicTe", "anaerobicTe", "trainingLoad", "elevationGainM",
     "hrDecouplingPct", "zone1Min", "zone2Min", "zone3Min", "zone4Min", "zone5Min", "startLoc", "endLoc",
@@ -78,7 +78,7 @@ DAY_TEMPLATE_KEY = "day"
 
 # Bump on any code change that affects a rendered note (layout, labels, the file parser, the analysis),
 # so every note is re-rendered on the next run.
-RENDER_VERSION = "1"
+RENDER_VERSION = "2"
 
 
 def render_stamp(template_id: str | None, summary_hash: str | None, activity_file: str | None,

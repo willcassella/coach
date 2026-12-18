@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 
 from ..extract import body_fat, first_key, num, weight_kg
 from .labels import _label_val
@@ -119,27 +119,111 @@ def day_doc(lbl: dict[str, str]) -> Doc:
     return doc
 
 
+# --- Garmin activity summary properties ---------------------------------------------------------
+# Every top-level property of Garmin's activity summary is listed in exactly one of the three tables
+# below. Label names only ever come from this code, never from Garmin's data, so nothing Garmin sends
+# can create a label Trilium would act on (#run, #widget, ...); label values are numbers or fixed
+# formats. A property in none of the tables is ignored and reported, so it can be classified here.
+
+# Property -> (label, conversion). Missing or zero values produce no label.
+ACTIVITY_PROPERTY_LABELS: dict[str, tuple[str, Callable[[float], Any]]] = {
+    "activityId": ("activityId", int),
+    "duration": ("durationMin", lambda v: round(v / 60, 1)),
+    "movingDuration": ("movingMin", lambda v: round(v / 60, 1)),
+    "distance": ("distanceKm", lambda v: round(v / 1000, 2)),
+    "averageHR": ("avgHr", lambda v: v),
+    "maxHR": ("maxHr", lambda v: v),
+    "calories": ("calories", lambda v: v),
+    "aerobicTrainingEffect": ("aerobicTe", lambda v: v),
+    "anaerobicTrainingEffect": ("anaerobicTe", lambda v: v),
+    "activityTrainingLoad": ("trainingLoad", round),
+    "elevationGain": ("elevationGainM", round),
+}
+
+# Used, but not as a label of their own.
+ACTIVITY_PROPERTIES_USED = {
+    "activityName",     # the note's title
+    "description",      # shown in the note
+    "activityType",     # #fitActivityTypes (with Garmin's type hierarchy), template matching, pace vs speed
+    "startTimeLocal",   # #startDate / #startTime (local time where the activity happened), and its day
+    "startTimeGMT",     # the UTC offset shown with the start time
+    "elapsedDuration",  # #endDate / #endTime
+    "startLatitude", "startLongitude", "endLatitude", "endLongitude",  # #fitStartLoc / #fitEndLoc / #geolocation
+}
+
+# Deliberately not used (still in garmin-activity.json, as Garmin sent it).
+ACTIVITY_PROPERTIES_IGNORED = {
+    "activityUUID", "endTimeGMT", "beginTimestamp", "timeZoneId", "eventType", "sportTypeId",
+    "averageSpeed", "maxSpeed", "avgGradeAdjustedSpeed", "maxVerticalSpeed", "elevationLoss", "minElevation",
+    "maxElevation", "bmrCalories", "caloriesConsumed", "waterEstimated", "waterConsumed", "steps",
+    "averageRunningCadenceInStepsPerMinute", "maxRunningCadenceInStepsPerMinute", "maxDoubleCadence",
+    "avgStrideLength", "avgVerticalOscillation", "avgGroundContactTime", "avgVerticalRatio",
+    "avgPower", "maxPower", "normPower", "minTemperature", "maxTemperature",
+    "averageSwimCadenceInStrokesPerMinute", "averageSwolf", "poolLength", "unitOfPoolLength", "activeLengths",
+    "vO2MaxValue", "trainingEffectLabel", "aerobicTrainingEffectMessage", "anaerobicTrainingEffectMessage",
+    "moderateIntensityMinutes", "vigorousIntensityMinutes", "differenceBodyBattery",
+    "hrTimeInZone_1", "hrTimeInZone_2", "hrTimeInZone_3", "hrTimeInZone_4", "hrTimeInZone_5",
+    "powerTimeInZone_1", "powerTimeInZone_2", "powerTimeInZone_3", "powerTimeInZone_4", "powerTimeInZone_5",
+    "fastestSplit_1000", "fastestSplit_1609", "fastestSplit_5000", "fastestSplit_10000",
+    "lapCount", "minActivityLapDuration", "splitSummaries", "summarizedExerciseSets", "summarizedDiveInfo",
+    "totalSets", "activeSets", "totalReps", "workoutId", "courseId",
+    "ownerId", "ownerDisplayName", "ownerFullName", "ownerProfileImageUrlSmall", "ownerProfileImageUrlMedium",
+    "ownerProfileImageUrlLarge", "userRoles", "userPro", "privacy", "deviceId", "manufacturer", "locationName",
+    "hasPolyline", "hasImages", "hasVideo", "hasHeatMap", "hasSplits", "hasSeedFirstbeatProfile", "favorite", "pr",
+    "parent", "purposeful", "manualActivity", "autoCalcCalories", "elevationCorrected", "atpActivity", "decoDive",
+    "avgElevation", "avgRespirationRate", "minRespirationRate", "maxRespirationRate",
+    "avgStress", "startStress", "endStress", "maxStress", "differenceStress", "packWeightCalories", "qualifyingDive",
+    "isAutoCalcCalories", "isDecoDive", "isElevationCorrected", "isFavorite", "isManualActivity", "isPR", "isParent",
+}
+
+_overlap = (ACTIVITY_PROPERTY_LABELS.keys() & ACTIVITY_PROPERTIES_USED) | (
+    ACTIVITY_PROPERTY_LABELS.keys() & ACTIVITY_PROPERTIES_IGNORED) | (ACTIVITY_PROPERTIES_USED & ACTIVITY_PROPERTIES_IGNORED)
+assert not _overlap, f"activity properties listed more than once: {sorted(_overlap)}"
+
+
+def _prop(a: dict, key: str) -> float | None:
+    """A top-level numeric property (never searched for in nested objects)."""
+    v = a.get(key)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def utc_offset(a: dict) -> str | None:
+    """'UTC-8' / 'UTC+5:30': the offset of the activity's local time, from Garmin's local and GMT
+    start times (both kept in garmin-activity.json)."""
+    try:
+        local = datetime.fromisoformat(str(a["startTimeLocal"])[:19].replace(" ", "T"))
+        gmt = datetime.fromisoformat(str(a["startTimeGMT"])[:19].replace(" ", "T"))
+    except (KeyError, ValueError):
+        return None
+    minutes = round((local - gmt).total_seconds() / 60)
+    sign, minutes = ("+" if minutes >= 0 else "-"), abs(minutes)
+    return f"UTC{sign}{minutes // 60}" + (f":{minutes % 60:02d}" if minutes % 60 else "")
+
+
+def unknown_activity_properties(a: dict) -> set[str]:
+    """Top-level properties of a Garmin activity summary that none of the tables above lists."""
+    return set(a) - ACTIVITY_PROPERTY_LABELS.keys() - ACTIVITY_PROPERTIES_USED - ACTIVITY_PROPERTIES_IGNORED
+
+
 def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
-    atype = str(first_key(a, ("typeKey",)) or "activity")
+    """Labels from Garmin's summary (via the tables above) and from the file analysis."""
+    at = a.get("activityType") if isinstance(a.get("activityType"), dict) else {}
+    atype = str(at.get("typeKey") or "activity")  # only to choose pace vs speed
     start_local = str(a.get("startTimeLocal") or "")[:19]
     start_dt = datetime.fromisoformat(start_local.replace(" ", "T")) if start_local else None
-    elapsed = num(a, "elapsedDuration", "duration")
+    elapsed = _prop(a, "elapsedDuration") or _prop(a, "duration")
     end_dt = start_dt + timedelta(seconds=elapsed) if start_dt and elapsed else None
-    dist, dur = num(a, "distance"), num(a, "duration")
-    moving = num(a, "movingDuration")
+    dist, dur = _prop(a, "distance"), _prop(a, "duration")
     vals: dict[str, Any] = {
-        "activityId": a.get("activityId"), "activityType": atype,
         "startDate": start_dt.date().isoformat() if start_dt else None,
         "startTime": start_dt.strftime("%H:%M") if start_dt else None,
         "endDate": end_dt.date().isoformat() if end_dt else None,
         "endTime": end_dt.strftime("%H:%M") if end_dt else None,
-        "durationMin": round(dur / 60, 1) if dur else None, "movingMin": round(moving / 60, 1) if moving else None,
-        "distanceKm": round(dist / 1000, 2) if dist else None,
-        "avgHr": num(a, "averageHR"), "maxHr": num(a, "maxHR"), "calories": num(a, "calories"),
-        "aerobicTe": num(a, "aerobicTrainingEffect"), "anaerobicTe": num(a, "anaerobicTrainingEffect"),
-        "trainingLoad": round(num(a, "activityTrainingLoad")) if num(a, "activityTrainingLoad") else None,
-        "elevationGainM": round(num(a, "elevationGain")) if num(a, "elevationGain") else None,
     }
+    for prop, (label, convert) in ACTIVITY_PROPERTY_LABELS.items():
+        v = _prop(a, prop)
+        if v:
+            vals[label] = convert(v)
     if dist and dur and dist > 100:
         if any(k in atype for k in ("run", "walk", "hik")):
             vals["avgPaceMinPerKm"] = round(dur / 60 / (dist / 1000), 2)
@@ -148,7 +232,7 @@ def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
     # Start/end position as "lat,lon": Garmin's summary first, else the original file.
     for key, glat, glon, fkey in (("startLoc", "startLatitude", "startLongitude", "start_position"),
                                   ("endLoc", "endLatitude", "endLongitude", "end_position")):
-        lat, lon = num(a, glat), num(a, glon)
+        lat, lon = _prop(a, glat), _prop(a, glon)
         if (lat is None or lon is None) and fit and fit.get(fkey):
             lat, lon = fit[fkey]
         if lat is not None and lon is not None and not (lat == 0 and lon == 0):
@@ -180,19 +264,20 @@ def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, fit_error: str 
     """`corrected`: (file name, header, rows) of the corrected sets CSV, shown verbatim."""
     g = lbl.get
     doc = Doc().p(GENERATED_BY, italic=True)
-    if a.get("activityId") is not None:
-        doc.link(GARMIN_ACTIVITY_URL.format(id=a["activityId"]), "Open in Garmin Connect")
-    dist = num(a, "distance")
+    if g("activityId"):
+        doc.link(GARMIN_ACTIVITY_URL.format(id=g("activityId")), "Open in Garmin Connect")
+    dist = _prop(a, "distance")
     pace = None
     if g("avgPaceMinPerKm"):
-        pace = _pace(num(a, "duration"), dist, 1000.0) + " /km"
+        pace = _pace(_prop(a, "duration"), dist, 1000.0) + " /km"
     elif g("avgSpeedKmh"):
         pace = f"{g('avgSpeedKmh')} km/h"
     summary = [
-        ("Type", g("activityType", "").replace("_", " ").title()),
-        ("Start", f"{g('startDate')} {g('startTime')}" if g("startTime") else None),
-        ("Duration", fmt_duration(num(a, "duration"))),
-        ("Moving time", fmt_duration(num(a, "movingDuration"))),
+        ("Type", (g("activityTypes") or "").split(",")[0].replace("_", " ").title()),
+        ("Start (local time)", f"{g('startDate')} {g('startTime')}" + (f" ({utc_offset(a)})" if utc_offset(a) else "")
+         if g("startTime") else None),
+        ("Duration", fmt_duration(_prop(a, "duration"))),
+        ("Moving time", fmt_duration(_prop(a, "movingDuration"))),
         ("Distance", f"{g('distanceKm')} km" if g("distanceKm") else None),
         ("Pace" if g("avgPaceMinPerKm") else "Speed", pace),
         ("Elevation gain", f"{g('elevationGainM')} m" if g("elevationGainM") else None),

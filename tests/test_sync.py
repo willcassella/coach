@@ -16,6 +16,7 @@ from tests.fit_factory import run_fit, strength_fit
 OVERRIDE_STEPS: dict[str, int] = {}
 OVERRIDE_NAME: dict[int, str] = {}  # activityId -> name, as if renamed in Garmin Connect
 FAIL_SLEEP = {"on": False}
+EXTRA_PROPS: dict = {}  # added to every running/walking summary
 FIT_BYTES: dict[str, bytes] = {}
 
 
@@ -53,9 +54,10 @@ class Garmin(tg.FakeGarmin):
                     key, name = kinds[d.weekday()]
                     acts.append({"activityId": d.toordinal(), "activityName": OVERRIDE_NAME.get(d.toordinal(), name),
                                  "startTimeLocal": f"{d.isoformat()} 07:00:00",
+                                 "startTimeGMT": f"{d.isoformat()} 15:00:00",
                                  "activityType": {"typeId": 0, "typeKey": key}, "distance": 8000.0,
                                  "duration": 2700.0, "averageHR": 148, "maxHR": 171, "calories": 620,
-                                 "activityTrainingLoad": 95.0})
+                                 "activityTrainingLoad": 95.0, **EXTRA_PROPS})
                 if d.weekday() == 2:
                     acts.append({"activityId": d.toordinal() * 10, "activityName": "Strength",
                                  "startTimeLocal": f"{d.isoformat()} 18:00:00",
@@ -128,6 +130,11 @@ def L(store, n, name):
     return store.label(n, tname(name))
 
 
+def TYPE(store, n):
+    """An activity's own type: the first of its #fitActivityTypes."""
+    return (store.label(n, "fitActivityTypes") or "").split(",")[0]
+
+
 def REL(n):
     return [a["value"] for a in n["attributes"] if a["type"] == "relation" and a["name"] == "template"]
 
@@ -177,11 +184,14 @@ def main():
     # bookkeeping labels
     for n in days + acts:
         assert store.label(n, "garminSummaryFile") and store.label(n, "garminSummaryHash") and store.label(n, "fitRenderStamp")
-    run = next(a for a in acts if L(store, a, "activityType") == "running")
-    trail = next(a for a in acts if L(store, a, "activityType") == "trail_running")
-    walk = next(a for a in acts if L(store, a, "activityType") == "walking")
-    strength = next(a for a in acts if L(store, a, "activityType") == "strength_training")
-    assert store.label(trail, "fitActivityTypes") == "trail_running,running,all", store.label(trail, "fitActivityTypes")
+    run = next(a for a in acts if TYPE(store, a) == "running")
+    trail = next(a for a in acts if TYPE(store, a) == "trail_running")
+    walk = next(a for a in acts if TYPE(store, a) == "walking")
+    strength = next(a for a in acts if TYPE(store, a) == "strength_training")
+    assert store.label(trail, "fitActivityTypes") == "trail_running,running", store.label(trail, "fitActivityTypes")
+    assert store.label(strength, "fitActivityTypes") == "strength_training,fitness_equipment"
+    assert not any(store.label(n, "fitActivityType") for n in acts), "only the type hierarchy label"
+    assert not r1["warnings"], "every property of the fake summaries is classified"
     assert store.label(run, "fitActivityFile") and store.label(run, "fitAnalysisFile") and store.label(run, "fitName") == "Morning Run"
     summary = store.attachments[store.label(run, "garminSummaryFile")]
     assert summary["title"] == "garmin-activity.json" and json.loads(summary["content"])["activityName"] == "Morning Run"
@@ -196,6 +206,10 @@ def main():
     assert store.notes[run["parentNoteIds"][0]]["title"].endswith(
         datetime.fromisoformat(store.label(run, "startDate")).strftime("%A"))
     assert store.label(run, "startTime") == "07:00" and store.label(run, "endTime") == "07:45"
+    assert f"<td>Start (local time)</td><td>{store.label(run, 'startDate')} 07:00 (UTC-8)</td>" in run["content"]
+    from coach.trilium.content import utc_offset
+    assert utc_offset({"startTimeLocal": "2026-03-01 20:30:00", "startTimeGMT": "2026-03-01 15:00:00"}) == "UTC+5:30"
+    assert utc_offset({"startTimeLocal": "2026-03-01 07:00:00"}) is None
     assert L(store, run, "zone2Min") and L(store, run, "hrDecouplingPct") and L(store, run, "avgPaceMinPerKm")
     assert store.label(run, "garminActivityId") and store.label(run, "garminTrainingLoad") == "95"
     assert store.label(run, "fitDistanceKm") and store.label(run, "fitAvgHr")
@@ -306,6 +320,16 @@ def main():
     pull(s, days=7)
     assert run["title"] == "Morning Run" and walk["title"] == "Evening Walk"
 
+    # ------------------------------------------------------------ properties missing from the tables: ignored, reported
+    EXTRA_PROPS.update({"run": "frontendStartup", "widget": 1, "brandNewMetric": 3.5})
+    r = pull(s, days=7)
+    warn = [w for w in r["warnings"] if "not in the property tables" in w]
+    assert len(warn) == 1 and "brandNewMetric, run, widget" in warn[0], r["warnings"]
+    assert not any(a["name"] in ("run", "widget", "brandNewMetric") or "frontendStartup" in str(a["value"])
+                   for n in store.notes.values() for a in n["attributes"]), "never turned into labels"
+    EXTRA_PROPS.clear()
+    pull(s, days=7)
+
     # ------------------------------------------------------------ the user's own attachments are never touched
     def atts_of(n):
         return {a["attachmentId"]: a for a in store.attachments.values() if a["ownerId"] == n["noteId"]}
@@ -393,6 +417,8 @@ def main():
     assert det["sets"][0] == {"Set": "1", "Exercise Name": "Bench Press", "Time": "0:35.4", "Rest": "3:00.8",
                               "Reps": "6", "Weight": "88.5 kg", "Volume": "531 kg"}, det["sets"][0]
     assert "verbatim" in det["sets_source"].lower() and len(det["sets"]) == 3, det
+    run_det = reader.activity_detail(store.label(run, "garminActivityId"))
+    assert run_det["utc_offset"] == "UTC-8" and run_det["startTime"] == "07:00", run_det
     assert not render(s, days=7)["updated"]
     # Replaced in place (same ID) by the widget: its cleared stamp is what triggers the re-render.
     assert widget_upload(strength, "activity_123 (2).csv", csv1.replace(b"88.5 kg", b"195 lbs")) == csv_id
@@ -419,7 +445,7 @@ def main():
     assert not r["created"], "render never creates notes"
     r = pull(s, days=7)
     assert any(c == "activity Strength" for c in r["created"]) and not r["errors"], r
-    strength = next(n for n in store.notes.values() if L(store, n, "activityType") == "strength_training")
+    strength = next(n for n in store.notes.values() if TYPE(store, n) == "strength_training")
     assert "Bench Press" in strength["content"]
 
     # ------------------------------------------------------------ user removed the Notes heading
@@ -460,6 +486,7 @@ def main():
     t = Templates(Trilium(turl, ft.TOKEN, "fitness", read_only=True), "act_tpls", lambda nid: P_load(nid))
     tpl_none, how = t.resolve(["kayaking", "all"])
     assert tpl_none.note_id is None and how == "none", (tpl_none, how)
+    assert t.resolve(["trail_running", "running"])[0].note_id == "t_run", "parent type match"
     assert t.resolve(["day"])[0].note_id is None, "'day' is never an activity match"
     store.notes["act_tpls"]["childNoteIds"].append("t_def")
     store.notes["t_def"]["parentNoteIds"] = ["act_tpls"]
