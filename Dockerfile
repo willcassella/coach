@@ -4,10 +4,12 @@ FROM docker.io/library/python:3.13-alpine
 RUN apk add --no-cache tzdata \
  && addgroup -S coach && adduser -S -G coach -h /home/coach coach
 
-WORKDIR /app
+WORKDIR /build
 COPY pyproject.toml ./
 COPY coach ./coach
-RUN pip install --no-cache-dir . && rm -rf /root/.cache
+# Install, then drop the source: only the installed copy is used (and readable by the coach user).
+RUN pip install --no-cache-dir . && rm -rf /root/.cache /build
+WORKDIR /home/coach
 
 ENV PYTHONUNBUFFERED=1 \
     GARMIN_API_KEY_FILE=/run/secrets/garmin_api_key \

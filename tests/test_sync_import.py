@@ -100,6 +100,7 @@ def main():
     assert L(walk, "fitStartLoc") == "45.500000,-122.600000" and L(walk, "fitEndLoc").startswith("45.562"), \
         (L(walk, "fitStartLoc"), L(walk, "fitEndLoc"))
     assert L(run, "fitStartLoc") == "45.500000,-122.600000", "TCX start position"
+    assert L(walk, "geolocation") == "45.500000, -122.600000"
     assert "45.500000,-122.600000" in run["content"], "location shown in the summary"
 
     # A degenerate GPX (one point, no HR) must not break publishing.

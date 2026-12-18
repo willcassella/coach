@@ -22,7 +22,7 @@ from .render import NOTES_HEADING, Format
 
 DAY_REV = {tname(n): n for n in DAY_LABELS}
 ACT_REV = {tname(n): n for n in ACTIVITY_LABELS}
-HIDDEN = {"name", "syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
+HIDDEN = {"name", "geolocation", "syncHash", "summaryHash", "summaryTitle", "calendar:title", "day", "activityId"}
 
 
 def _val(v: str) -> Any:

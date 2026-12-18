@@ -33,6 +33,12 @@ Use `get_activity_detail` for laps, splits, HR zones or strength sets, and `get_
 what the user wrote about a day. Their own notes on days and activities ("user_notes") are valuable
 context: how they felt, niggles, why a session was cut short.
 
+Strength "sets" come from the watch's automatic exercise detection, which is often wrong, and the
+user's later corrections in Garmin Connect can't be retrieved. If an activity's user_notes list
+exercises, sets, reps or weights, those are correct: use them instead of the watch's sets, and keep
+the watch's numbers only for anything the notes don't cover. If the notes don't mention exercises,
+treat the watch's exercise names as guesses (rep counts and timing are more reliable).
+
 Base advice on the actual numbers, cite the specific figures you used, and say when data is missing
 or too sparse to conclude anything. Days with nothing recorded have no note at all. Prefer trends
 (weekly averages, 7-day weight average) over single days. All data is metric (kg, km, min/km,
@@ -114,7 +120,8 @@ def get_activities(start_date: str | None = None, end_date: str | None = None,
 @mcp.tool(annotations=READ_ONLY)
 def get_activity_detail(activity_id: str) -> dict:
     """One activity by Garmin activity ID: its summary, laps, distance splits, time in HR zones,
-    strength sets (exercise/reps/weight), Garmin's description and the user's own notes on it."""
+    strength sets (exercise/reps/weight, as guessed by the watch; corrections in user_notes win),
+    Garmin's description and the user's own notes on it."""
     return _data().activity_detail(activity_id)
 
 

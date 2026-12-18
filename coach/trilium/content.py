@@ -7,7 +7,7 @@ from typing import Any
 
 from ..extract import body_fat, first_key, num, weight_kg
 from .labels import _label_val
-from .render import GENERATED_BY, Doc, fmt_duration
+from .render import GENERATED_BY, Doc, Link, fmt_duration
 
 GARMIN_ACTIVITY_URL = "https://connect.garmin.com/modern/activity/{id}"
 
@@ -153,6 +153,8 @@ def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
             lat, lon = fit[fkey]
         if lat is not None and lon is not None and not (lat == 0 and lon == 0):
             vals[key] = f"{lat:.6f},{lon:.6f}"
+    if "startLoc" in vals:  # Trilium's Geo Map collection places the note at its #geolocation
+        vals["geolocation"] = vals["startLoc"].replace(",", ", ")
     if fit:
         if fit.get("hr_decoupling_pct") is not None:
             vals["hrDecouplingPct"] = fit["hr_decoupling_pct"]
@@ -160,6 +162,14 @@ def activity_labels(a: dict, fit: dict | None) -> dict[str, str]:
             if 1 <= z["zone"] <= 5:
                 vals[f"zone{z['zone']}Min"] = round(z["seconds"] / 60, 1)
     return {k: v for k, v in ((k, _label_val(v)) for k, v in vals.items()) if v is not None}
+
+
+GOOGLE_MAPS_URL = "https://www.google.com/maps/search/?api=1&query={loc}"
+
+
+def _map_link(loc: str | None) -> Link | None:
+    """A "lat,lon" position as a link that opens it in Google Maps."""
+    return Link(GOOGLE_MAPS_URL.format(loc=loc), loc) if loc else None
 
 
 def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, fit_error: str | None,
@@ -187,8 +197,8 @@ def activity_doc(a: dict, lbl: dict[str, str], fit: dict | None, fit_error: str 
         ("Training effect (aerobic / anaerobic)", f"{g('aerobicTe')} / {g('anaerobicTe')}" if g("aerobicTe") else None),
         ("Training load", g("trainingLoad")),
         ("HR decoupling", f"{g('hrDecouplingPct')}%" if g("hrDecouplingPct") else None),
-        ("Start location", g("startLoc")),
-        ("End location", g("endLoc") if g("endLoc") != g("startLoc") else None),
+        ("Start location", _map_link(g("startLoc"))),
+        ("End location", _map_link(g("endLoc")) if g("endLoc") != g("startLoc") else None),
     ]
     doc.h(2, "Summary").kv(summary)
     if a.get("description"):

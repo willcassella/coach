@@ -207,6 +207,8 @@ def main():
                 (note["title"], att["title"])
     # FIT positions are semicircles: 452000000 * 180 / 2**31 = 37.886202 (fake Garmin summary has no coordinates)
     assert store.label(run, "fitStartLoc") == "37.886202,-122.375786", store.label(run, "fitStartLoc")
+    assert store.label(run, "geolocation") == "37.886202, -122.375786", "Geo Map position = start"
+    assert 'href="https://www.google.com/maps/search/?api=1&amp;query=37.886202,-122.375786"' in run["content"]
     assert "Bench Press" in strength["content"] and "60.0 kg" in strength["content"]
     # journal untouched
     assert store.notes["jday"]["content"] == "<p>private journal</p>" and not any("jday" in w or "journal" in w for w in store.writes)
