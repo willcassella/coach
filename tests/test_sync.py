@@ -176,11 +176,11 @@ def main():
     assert L(store, d0, "restingHr") and L(store, d0, "bodyBatteryHigh") == "95" and L(store, d0, "stressAvg")
     assert L(store, d0, "respirationAvg") == "14" and L(store, d0, "spo2Avg") == "96" and L(store, d0, "intensityMinutes") == "40"
     assert not L(store, d0, "hydrationMl"), "nothing logged (0 ml) gives no label"
-    # Daily summaries come one request per year: a 400-day backfill costs ~70 requests, not one per day.
+    # Daily summaries come 3 months at a time: a 400-day backfill costs ~70 requests, not one per day.
     from coach.garmin import GarminPersonalApi, fetch_days
     api = GarminPersonalApi(tg.KEY, gurl, 0)
     got, _ = fetch_days(api, today - timedelta(days=399), today)
-    assert api.requests < 80 and sum(1 for v in got.values() if v.get("summary")) == 400, api.requests
+    assert api.requests < 100 and sum(1 for v in got.values() if v.get("summary")) == 400, api.requests
     assert store.label(d0, "startDate") == today.isoformat() and not store.label(d0, "startTime"), "all-day event"
     assert store.label(d0, "calendar:title") == "fitSummaryTitle" and store.label(d0, "fitSummaryTitle").startswith("Sleep ")
     assert store.label(d0, "garminSleepScore") and store.label(d0, "fitSteps") and store.label(d0, "fitDay"), "namespaces"

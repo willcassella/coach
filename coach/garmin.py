@@ -181,7 +181,7 @@ def _retry_after(err: urllib.error.HTTPError, body: str, default: float) -> floa
     return default
 
 
-DAILY_SUMMARY_MAX_DAYS = 365  # /usersummary-service/v2/dailysummaries takes up to a year per request
+DAILY_SUMMARY_CHUNK_DAYS = 91  # about 3 months per /usersummary-service/v2/dailysummaries request
 
 
 def fetch_days(api: GarminPersonalApi, start: date, end: date) -> tuple[dict[str, dict], list[str]]:
@@ -210,8 +210,9 @@ def fetch_days(api: GarminPersonalApi, start: date, end: date) -> tuple[dict[str
             api.request(f"/weight-service/weight/range/{S}/{E}", {"includeAll": "true"}), "dailyWeightSummaries")])
         safe(lambda: [put("vo2max", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
             f"/metrics-service/metrics/maxmet/daily/{S}/{E}"))])
-    # Daily summaries (steps, calories, heart rate, stress, Body Battery, ...): one request per year.
-    for s, e in _chunks(start, end, DAILY_SUMMARY_MAX_DAYS):
+    # Daily summaries (steps, calories, heart rate, stress, Body Battery, ...). The endpoint accepts up to a
+    # year, but Garmin's servers answered whole years with 500s, so it's asked for 3 months at a time.
+    for s, e in _chunks(start, end, DAILY_SUMMARY_CHUNK_DAYS):
         S, E = s.isoformat(), e.isoformat()
         safe(lambda: [put("summary", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
             "/usersummary-service/v2/dailysummaries", {"startDate": S, "endDate": E}), "data")])

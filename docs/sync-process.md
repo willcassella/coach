@@ -45,9 +45,9 @@ reported in a warning so it can be added there.
 ## Step 1: Pull (`--pull-garmin`)
 
 1. Get an API token and download Garmin's data for the range in bulk: the activity list (100
-   activities per request), the daily summaries (`/usersummary-service/v2/dailysummaries`, up to a
-   year per request), range requests in 4-week chunks for sleep, HRV, weight and VO₂ max, and fitness
-   age for the last 7 days only.
+   activities per request), the daily summaries
+   (`/usersummary-service/v2/dailysummaries`, 3 months per request: whole years got 500s), range
+   requests in 4-week chunks for sleep, HRV, weight and VO₂ max, and fitness age for the last 7 days only.
 2. Find the existing day and activity notes in the range: one search per month window, matched by
    `#fitDay` and `#garminActivityId`. An activity not found there (e.g. its `#startDate` was edited)
    gets one exact lookup by `#garminActivityId` before it's created. If two notes share a key, the
@@ -155,6 +155,6 @@ The coach reads the same CSV verbatim and is told so: weights are in whatever un
 | Run | Garmin requests | Trilium requests for an unchanged note |
 |---|---|---|
 | render only | none | none (the month-window search returns its labels) |
-| `--pull-garmin` | token, bulk lists (about 70 requests for a year), one file per activity without one | none beyond the bulk search |
+| `--pull-garmin` | token, bulk lists (about 65 requests for a year), one file per activity without one | none beyond the bulk search |
 | `--pull-garmin --force-pull` | as above, plus every activity file | reads each stored summary and activity file to compare |
 | `--force-render` | as for the pull flags given | every note is re-rendered |

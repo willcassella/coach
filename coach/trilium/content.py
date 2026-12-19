@@ -103,7 +103,7 @@ def day_doc(lbl: dict[str, str]) -> Doc:
     g = lbl.get
     doc = Doc().p(GENERATED_BY, italic=True)
     sleep = [("Sleep score", g("sleepScore")),
-             ("Asleep", _hdur(g("sleepHours"))),
+             ("Sleep duration", _hdur(g("sleepHours"))),
              ("Bedtime → wake", f"{g('sleepStart')} → {g('sleepEnd')}" if g("sleepStart") and g("sleepEnd") else None),
              ("Deep / light / REM / awake", " / ".join(_hdur(g(k)) or "–" for k in
               ("deepSleepHours", "lightSleepHours", "remSleepHours", "awakeHours")) if g("sleepHours") else None)]
