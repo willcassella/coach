@@ -55,23 +55,33 @@ def _pace(seconds: float, meters: float, unit: float) -> str:
     return f"{int(p // 60)}:{int(round(p % 60)):02d}"
 
 
+def _at(obj: Any, *path: str) -> float | None:
+    """A number at an exact path in Garmin's grouped daily summary (never searched for elsewhere)."""
+    for key in path:
+        obj = obj.get(key) if isinstance(obj, dict) else None
+    return float(obj) if isinstance(obj, (int, float)) and not isinstance(obj, bool) else None
+
+
 def day_labels(d: str, raw: dict) -> dict[str, str]:
-    s, hr, sl, hrv = raw.get("summary", {}), raw.get("heart_rate", {}), raw.get("sleep", {}), raw.get("hrv", {})
-    mod, vig = num(s, "moderateIntensityMinutes"), num(s, "vigorousIntensityMinutes")
+    """Labels from a day's Garmin data. `summary` is the day from /usersummary-service/v2/dailysummaries
+    (grouped: movement, calories, heartRate, stress, bodyBattery, ...)."""
+    s, sl, hrv = raw.get("summary") or {}, raw.get("sleep", {}), raw.get("hrv", {})
+    mod, vig = _at(s, "intensityMinutes", "moderate"), _at(s, "intensityMinutes", "vigorous")
+    water = _at(s, "hydration", "consumedInFractionalMl")
     kg = weight_kg(raw["weight"]) if raw.get("weight") else None
     vo2 = raw.get("vo2max")
     vals = {
         "day": d,
-        "steps": num(s, "totalSteps"), "floors": num(s, "floorsAscended"),
-        "activeKcal": num(s, "activeKilocalories"), "totalKcal": num(s, "totalKilocalories"),
-        "restingHr": num(hr, "restingHeartRate") or num(s, "restingHeartRate"),
-        "minHr": num(hr, "minHeartRate") or num(s, "minHeartRate"),
-        "maxHr": num(hr, "maxHeartRate") or num(s, "maxHeartRate"),
+        "steps": _at(s, "movement", "steps", "value"), "floors": _at(s, "movement", "floorsAscended", "value"),
+        "activeKcal": _at(s, "calories", "burnedActive"), "totalKcal": _at(s, "calories", "burnedTotal"),
+        "restingHr": _at(s, "heartRate", "restingValue"),
+        "minHr": _at(s, "heartRate", "minValue"), "maxHr": _at(s, "heartRate", "maxValue"),
         "intensityMinutes": (mod or 0) + 2 * (vig or 0) if mod is not None or vig is not None else None,
-        "stressAvg": num(s, "averageStressLevel"),
-        "bodyBatteryHigh": num(s, "bodyBatteryHighestValue"), "bodyBatteryLow": num(s, "bodyBatteryLowestValue"),
-        "bodyBatteryCharged": num(s, "bodyBatteryChargedValue"), "bodyBatteryDrained": num(s, "bodyBatteryDrainedValue"),
-        "spo2Avg": num(s, "averageSpo2"), "respirationAvg": num(s, "avgWakingRespirationValue"),
+        "stressAvg": _at(s, "stress", "avgLevel"),
+        "bodyBatteryHigh": _at(s, "bodyBattery", "maxValue"), "bodyBatteryLow": _at(s, "bodyBattery", "minValue"),
+        "bodyBatteryCharged": _at(s, "bodyBattery", "chargedValue"),
+        "bodyBatteryDrained": _at(s, "bodyBattery", "drainedValue"),
+        "spo2Avg": _at(s, "pulseOx", "avgValue"), "respirationAvg": _at(s, "respiration", "avgValue"),
         "sleepScore": num(sl, "overall", "sleepScore"),
         "sleepHours": _hours(num(sl, "sleepTimeSeconds")), "deepSleepHours": _hours(num(sl, "deepSleepSeconds")),
         "lightSleepHours": _hours(num(sl, "lightSleepSeconds")), "remSleepHours": _hours(num(sl, "remSleepSeconds")),
@@ -84,7 +94,7 @@ def day_labels(d: str, raw: dict) -> dict[str, str]:
         "bodyFatPct": body_fat(raw["weight"]) if raw.get("weight") else None,
         "vo2max": num((vo2 or {}).get("generic") or vo2 or {}, "vo2MaxPreciseValue", "vo2MaxValue") if vo2 else None,
         "fitnessAge": num(raw.get("fitness_age") or {}, "fitnessAge"),
-        "hydrationMl": num(raw.get("hydration") or {}, "valueInML", "totalIntakeInML", "intakeInML"),
+        "hydrationMl": round(water) if water else None,
     }
     return {k: v for k, v in ((k, _label_val(v)) for k, v in vals.items()) if v is not None}
 
@@ -103,7 +113,7 @@ def day_doc(lbl: dict[str, str]) -> Doc:
                 ("Body Battery (high / low)", f"{g('bodyBatteryHigh')} / {g('bodyBatteryLow')}" if g("bodyBatteryHigh") else None),
                 ("Body Battery (charged / drained)", f"+{g('bodyBatteryCharged')} / −{g('bodyBatteryDrained')}" if g("bodyBatteryCharged") else None),
                 ("Avg stress", g("stressAvg")), ("Avg SpO₂", f"{g('spo2Avg')}%" if g("spo2Avg") else None),
-                ("Avg waking respiration", f"{g('respirationAvg')} brpm" if g("respirationAvg") else None)]
+                ("Avg respiration", f"{g('respirationAvg')} brpm" if g("respirationAvg") else None)]
     activity = [("Steps", _fmt_num(float(g("steps"))) if g("steps") else None), ("Floors", g("floors")),
                 ("Intensity minutes", g("intensityMinutes")),
                 ("Calories (active / total)", f"{_fmt_num(float(g('activeKcal')))} / {_fmt_num(float(g('totalKcal')))}"

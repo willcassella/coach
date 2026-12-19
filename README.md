@@ -147,13 +147,13 @@ Each sync runs once and exits; the `coach` container must be up (`docker compose
 | Flag | Garmin | What it does |
 |---|---|---|
 | *(none)* | nothing at all | Re-renders the notes in the range whose `#fitRenderStamp` no longer matches (a code, template or file change). Unchanged notes cost nothing. |
-| `--pull-garmin` | 1 request per day + a few range requests + the activity list (about 1 per 100 activities) + the file of each activity that doesn't have one yet | Stores Garmin's data on the notes, creating them as needed, then renders. A changed summary (rename, description, more data) re-renders that note; unchanged ones cost nothing beyond the bulk downloads. |
+| `--pull-garmin` | a few range requests per 4 weeks (sleep, HRV, weight, VO₂ max) + one per year for the daily summaries + the activity list (about 1 per 100 activities) + the file of each activity that doesn't have one yet | Stores Garmin's data on the notes, creating them as needed, then renders. A changed summary (rename, description, more data) re-renders that note; unchanged ones cost nothing beyond the bulk downloads. |
 | `--force-pull` (with `--pull-garmin`) | as above, plus every activity file again | Re-downloads every activity file and rewrites any stored summary that differs from Garmin's. |
 | `--force-render` | as for the other flags | Re-renders every note in the range, writing only real differences. |
 
 Typical use:
 - **After a code or template change:** `sync-activities --start 2019-01-01`. Only notes affected by the change are re-rendered.
-- **On a schedule:** `sync-activities --pull-garmin --days 7`. Daily data costs one request per day: as far as I can tell, Garmin's API offers no way to ask whether a day changed without fetching it.
+- **On a schedule:** `sync-activities --pull-garmin --days 7`. Garmin's API can't say whether a day changed without fetching it, so every pull downloads the whole range, but in bulk: about 25 requests for a week.
 - **When something looks wrong:** add `--force-render`, and `--pull-garmin --force-pull` if you also want fresh files from Garmin.
 
 An original activity file never changes after upload. Edits in Garmin Connect (name, type, description) show up in the activity summary, which a pull compares on every run, so the stored data stays current without re-downloading files.
@@ -162,7 +162,7 @@ The report printed at the end includes `garmin_requests`, the number of requests
 
 New day notes resolve their year and month folders at the moment they're created, and create any that are missing. An activity resolves its day note the same way. If the day note is missing, it's created and a warning is reported.
 
-**Backfilling more history:** `docker exec coach coach sync-activities --pull-garmin --start 2025-01-01 --end 2025-12-31`. You can safely re-run a range that's already been synced. A year makes roughly 450 Garmin requests (one per day, a few range requests, and one file per new activity), spaced about 0.7 s apart, so it takes around 5–10 minutes plus the Trilium writes. Don't edit the Activities tree while a sync is running.
+**Backfilling more history:** `docker exec coach coach sync-activities --pull-garmin --start 2025-01-01 --end 2025-12-31`. You can safely re-run a range that's already been synced. A year makes roughly 70 Garmin requests (range requests in 4-week chunks, one for the year's daily summaries, the last week's fitness age), plus one per new activity's file, spaced about 0.7 s apart, so an up-to-date year takes about a minute plus the Trilium writes. Don't edit the Activities tree while a sync is running.
 
 **Moving to the real Activities note:** first **delete the test note** in Trilium. If it sits inside the real root, the sync would find its day and activity notes and keep updating them in place. Then change `FITNESS_ACTIVITIES_NOTE_ID` in `.env` and run a `--pull-garmin` sync.
 

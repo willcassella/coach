@@ -7,7 +7,7 @@ import io
 import tempfile
 import threading
 import zipfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -53,11 +53,12 @@ class OldGarmin(tp.Garmin):
                                  "startTimeLocal": f"{d.isoformat()} 07:00:00",
                                  "activityType": {"typeKey": key}, "distance": 6437.4, "duration": 2400.0})
             return self._send(200, acts if int(q.get("start", 0)) == 0 else [])
-        if p == "/usersummary-service/usersummary/daily":  # Garmin still answers, mostly with nulls
-            return self._send(200, {"calendarDate": q["calendarDate"], "totalSteps": None, "totalKilocalories": 1750.0,
-                                    "activeKilocalories": 0.0, "bmrKilocalories": 1750.0, "restingHeartRate": None})
-        if p == "/wellness-service/wellness/dailyHeartRate":
-            return self._send(200, {"calendarDate": q["date"], "restingHeartRate": None, "maxHeartRate": None})
+        if p == "/usersummary-service/v2/dailysummaries":  # Garmin still answers, mostly with nulls
+            s, e = date.fromisoformat(q["startDate"]), date.fromisoformat(q["endDate"])
+            return self._send(200, {"data": [
+                {"calendarDate": (s + timedelta(days=i)).isoformat(), "movement": {"steps": {"value": None}},
+                 "calories": {"burnedResting": 1750, "burnedActive": 0, "burnedTotal": 1750},
+                 "heartRate": {"restingValue": None}} for i in range((e - s).days + 1)]})
         if p.startswith("/fitnessage-service/"):
             return self._send(200, {"fitnessAge": 38.0, "chronologicalAge": 38})
         if p.startswith("/hrv-service/"):

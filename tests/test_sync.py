@@ -62,11 +62,12 @@ class Garmin(tg.FakeGarmin):
                 d += timedelta(days=1)
             start = int(q.get("start", 0))
             return self._send(200, acts[start:start + int(q.get("limit", 100))])
-        if p == "/usersummary-service/usersummary/daily":
-            d = self.path.split("calendarDate=")[1][:10]
-            if d in OVERRIDE_STEPS:
-                return self._send(200, {"calendarDate": d, "totalSteps": OVERRIDE_STEPS[d],
-                                        "activeKilocalories": 500, "totalKilocalories": 2600})
+        if p == "/usersummary-service/v2/dailysummaries" and OVERRIDE_STEPS:
+            from urllib.parse import parse_qs, urlparse
+            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            days_ = [date.fromisoformat(q["startDate"]) + timedelta(days=i) for i in
+                     range((date.fromisoformat(q["endDate"]) - date.fromisoformat(q["startDate"])).days + 1)]
+            return self._send(200, {"data": [tg.daily_summary(d, OVERRIDE_STEPS.get(d.isoformat())) for d in days_]})
         return super().do_GET()
 
 
@@ -172,6 +173,14 @@ def main():
     assert month["title"] == f"{today.month:02d} - {today:%B}" and year["title"] == str(today.year)
     assert year["parentNoteIds"] == ["fitness"]
     assert L(store, d0, "steps") and L(store, d0, "sleepScore") and L(store, d0, "hrvLastNight")
+    assert L(store, d0, "restingHr") and L(store, d0, "bodyBatteryHigh") == "95" and L(store, d0, "stressAvg")
+    assert L(store, d0, "respirationAvg") == "14" and L(store, d0, "spo2Avg") == "96" and L(store, d0, "intensityMinutes") == "40"
+    assert not L(store, d0, "hydrationMl"), "nothing logged (0 ml) gives no label"
+    # Daily summaries come one request per year: a 400-day backfill costs ~70 requests, not one per day.
+    from coach.garmin import GarminPersonalApi, fetch_days
+    api = GarminPersonalApi(tg.KEY, gurl, 0)
+    got, _ = fetch_days(api, today - timedelta(days=399), today)
+    assert api.requests < 80 and sum(1 for v in got.values() if v.get("summary")) == 400, api.requests
     assert store.label(d0, "startDate") == today.isoformat() and not store.label(d0, "startTime"), "all-day event"
     assert store.label(d0, "calendar:title") == "fitSummaryTitle" and store.label(d0, "fitSummaryTitle").startswith("Sleep ")
     assert store.label(d0, "garminSleepScore") and store.label(d0, "fitSteps") and store.label(d0, "fitDay"), "namespaces"

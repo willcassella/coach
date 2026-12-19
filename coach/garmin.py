@@ -181,6 +181,9 @@ def _retry_after(err: urllib.error.HTTPError, body: str, default: float) -> floa
     return default
 
 
+DAILY_SUMMARY_MAX_DAYS = 365  # /usersummary-service/v2/dailysummaries takes up to a year per request
+
+
 def fetch_days(api: GarminPersonalApi, start: date, end: date) -> tuple[dict[str, dict], list[str]]:
     """Per-day raw Garmin payloads, plus a list of requests that failed."""
     days: dict[str, dict] = {d.isoformat(): {} for d in _days(start, end)}
@@ -207,17 +210,17 @@ def fetch_days(api: GarminPersonalApi, start: date, end: date) -> tuple[dict[str
             api.request(f"/weight-service/weight/range/{S}/{E}", {"includeAll": "true"}), "dailyWeightSummaries")])
         safe(lambda: [put("vo2max", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
             f"/metrics-service/metrics/maxmet/daily/{S}/{E}"))])
-        safe(lambda: [put("hydration", _date_of(i, ("calendarDate", "date")), i) for i in _as_list(api.request(
-            f"/usersummary-service/stats/hydration/daily/{S}/{E}"), "values", "data")])
-    # One request per day: the daily summary also carries resting/min/max HR. Fitness age only changes
-    # slowly and Garmin reports it whether or not anything was recorded, so it's fetched for the last
-    # week only (i.e. by the scheduled sync), not for every day of a backfill.
+    # Daily summaries (steps, calories, heart rate, stress, Body Battery, ...): one request per year.
+    for s, e in _chunks(start, end, DAILY_SUMMARY_MAX_DAYS):
+        S, E = s.isoformat(), e.isoformat()
+        safe(lambda: [put("summary", _date_of(i, ("calendarDate",)), i) for i in _as_list(api.request(
+            "/usersummary-service/v2/dailysummaries", {"startDate": S, "endDate": E}), "data")])
+    # Fitness age only changes slowly and Garmin reports it whether or not anything was recorded, so
+    # it's fetched for the last week only (i.e. by the scheduled sync), not for every day of a backfill.
     recent = date.today() - timedelta(days=6)
-    for d in _days(start, end):
+    for d in _days(max(start, recent), end):
         D = d.isoformat()
-        safe(lambda: put("summary", D, api.request("/usersummary-service/usersummary/daily", {"calendarDate": D})))
-        if d >= recent:
-            safe(lambda: put("fitness_age", D, api.request(f"/fitnessage-service/fitnessage/v2/{D}")))
+        safe(lambda: put("fitness_age", D, api.request(f"/fitnessage-service/fitnessage/v2/{D}")))
     return days, failures
 
 
