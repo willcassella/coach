@@ -63,10 +63,10 @@ function SplitsUploader({ note }) {
         try {
             const replaced = await runOnBackend(backendSave, [note.noteId, file.name, await file.text()]);
             showMessage(`${replaced ? "Replaced the corrected splits with" : "Attached"} ${file.name}. `
-                + "The next sync will show it.");
+                + "The next sync will show it.", 10000);
             setVersion(v => v + 1);
         } catch (e) {
-            showError(`Upload failed: ${e.message || e}`);
+            showError(`Upload failed: ${e.message || e}`, 0);
         } finally {
             setBusy(false);
         }
