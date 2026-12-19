@@ -177,7 +177,8 @@ ACTIVITY_PROPERTIES_IGNORED = {
     "averageBikingCadenceInRevPerMinute", "maxBikingCadenceInRevPerMinute", "avgVerticalSpeed",
     "avgStrokeDistance", "avgStrokes", "strokes", "maxStrokeCadence", "maxSwimCadenceInStrokesPerMinute",
     "fastestSplit_91", "fastestSplit_457", "fastestSplit_914", "fastestSplit_21098", "fastestSplit_40000",
-    "fastestSplit_42195",
+    "fastestSplit_42195", "fastestSplit_100", "fastestSplit_400", "fastestSplit_750",
+    "bottomTime", "maxDepth", "grit", "intensityFactor", "trainingStressScore",
 }
 
 _overlap = (ACTIVITY_PROPERTY_LABELS.keys() & ACTIVITY_PROPERTIES_USED) | (

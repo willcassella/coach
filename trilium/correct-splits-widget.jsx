@@ -1,16 +1,16 @@
 /*
- * Corrected sets upload widget for coach (Preact, Trilium v0.101+). See docs/sync-process.md.
+ * Corrected splits upload widget for coach (Preact, Trilium v0.101+). See docs/sync-process.md.
  *
  * Install: Insert child note → Code → Widget (or a Code note with language JSX and a #widget label),
  * paste this in, and reload Trilium.
  *
- * It appears on notes with the #fitCorrectSetsWidget label (usually set on a template, so the notes
+ * It appears on notes with the #fitCorrectSplitsWidget label (usually set on a template, so the notes
  * using it inherit the label). Drop the file from Garmin Connect's "Download Splits to CSV" on it, or
  * click "Upload CSV…". It then:
  *   - replaces the contents of the attachment #fitSplitsFile points at, if it's on this note;
  *     otherwise attaches the file and sets #fitSplitsFile;
  *   - deletes #fitRenderStamp, so the next sync re-renders the note.
- * It doesn't check the file; the sync shows it verbatim under "Corrected sets".
+ * It doesn't check the file; the sync shows it verbatim under "Corrected Splits".
  */
 import { defineWidget, useNoteContext, useEffect, useState } from "trilium:preact";
 import { runOnBackend, showMessage, showError } from "trilium:api";
@@ -62,7 +62,7 @@ function SplitsUploader({ note }) {
         setBusy(true);
         try {
             const replaced = await runOnBackend(backendSave, [note.noteId, file.name, await file.text()]);
-            showMessage(`${replaced ? "Replaced the corrected sets with" : "Attached"} ${file.name}. `
+            showMessage(`${replaced ? "Replaced the corrected splits with" : "Attached"} ${file.name}. `
                 + "The next sync will show it.");
             setVersion(v => v + 1);
         } catch (e) {
@@ -83,8 +83,8 @@ function SplitsUploader({ note }) {
             onDrop={e => { e.preventDefault(); setDragging(false); upload(e.dataTransfer.files[0]); }}
         >
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                <span className="bx bx-dumbbell" style={{ fontSize: "1.3em" }} />
-                <strong>Corrected sets</strong>
+                <span className="bx bx-bar-chart" style={{ fontSize: "1.3em" }} />
+                <strong>Corrected splits</strong>
                 <span style={{ color: "var(--muted-text-color)" }}>{status}</span>
                 <span style={{ flex: 1 }} />
                 <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => input.click()}>
@@ -94,7 +94,7 @@ function SplitsUploader({ note }) {
                        onChange={e => { const f = e.currentTarget.files[0]; e.currentTarget.value = ""; upload(f); }} />
             </div>
             <div style={{ marginTop: 6, fontSize: "0.9em", color: "var(--muted-text-color)" }}>
-                Drop the file from Garmin Connect's “Download Splits to CSV” here.
+                Drop the splits CSV file here.
             </div>
         </div>
     );
@@ -106,6 +106,6 @@ export default defineWidget({
     render() {
         const { note } = useNoteContext();
         // Keyed by note so its state resets when you move to another note; nothing at all elsewhere.
-        return note?.hasLabel("fitCorrectSetsWidget") ? <SplitsUploader key={note.noteId} note={note} /> : null;
+        return note?.hasLabel("fitCorrectSplitsWidget") ? <SplitsUploader key={note.noteId} note={note} /> : null;
     },
 });
